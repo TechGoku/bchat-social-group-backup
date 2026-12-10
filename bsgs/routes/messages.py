@@ -336,6 +336,7 @@ def remove_message(room, msg_id):
 
 
 @messages.post("/room/<Room:room>/pin/<int:msg_id>")
+@auth.user_required
 def message_pin(room, msg_id):
     """
     Adds a pinned message to this room.
@@ -376,6 +377,7 @@ def message_pin(room, msg_id):
 
 
 @messages.post("/room/<Room:room>/unpin/<int:msg_id>")
+@auth.user_required
 def message_unpin(room, msg_id):
     """
     Remove a message from this room's pinned message list.
@@ -404,6 +406,7 @@ def message_unpin(room, msg_id):
 
 
 @messages.post("/room/<Room:room>/unpin/all")
+@auth.user_required
 def message_unpin_all(room):
     """
     Removes *all* pinned messages from this room.

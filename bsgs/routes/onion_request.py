@@ -289,7 +289,7 @@ def handle_v4_onion_request():
     # for us* in the json (which include things like the encryption type and ephemeral key):
     try:
         junk = crypto.parse_junk(request.data)
-    except RuntimeError as e:
+    except Exception as e:  # (e.g. RuntimeError for bad crypto, ValueError for a truncated body)
         app.logger.warning("Failed to decrypt onion request: {}".format(e))
         abort(http.BAD_REQUEST)
 

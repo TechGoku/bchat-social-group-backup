@@ -941,6 +941,7 @@ def serve_file_with_ignored_filename(room, fileId, filename):
 
 
 @rooms.delete("/room/<Room:room>/all/<SessionID:sid>")
+@auth.user_required
 def delete_all_posts(room, sid):
     """
     Deletes all posts from a room made by a user
@@ -958,7 +959,10 @@ def delete_all_posts(room, sid):
     - 403 Forbidden — if the invoking user does not have access to the room.
     - 404 Not Found — if the user we are deleting posts from made no posts in this room.
     """
-    user = muser.User(session_id=sid, autovivify=False)
+    try:
+        user = muser.User(session_id=sid, autovivify=False)
+    except exc.NoSuchUser:
+        abort(http.NOT_FOUND)
     deleted, _ = room.delete_all_posts(user, deleter=g.user)
     if not deleted:
         abort(http.NOT_FOUND)
