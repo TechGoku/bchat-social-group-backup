@@ -27,6 +27,7 @@ UPLOAD_FILE_MAX_SIZE = 6_000_000
 UPLOAD_FILENAME_BAD = re.compile(r"[^\w+\-.'()@\[\]]+")
 ROOM_ACTIVE_PRUNE_THRESHOLD = 60 * 86400.0  # Seconds, but specified in config file as days
 ROOM_DEFAULT_ACTIVE_THRESHOLD = 7 * 86400.0  # Seconds, but specified in config file as days
+SQLITE_SYNCHRONOUS = 'normal'  # PRAGMA synchronous for sqlite databases in WAL mode
 MESSAGE_HISTORY_PRUNE_THRESHOLD = 30 * 86400.0  # Seconds, but specified in config file as days
 IMPORT_ADJUST_MS = 0
 PROFANITY_FILTER = False
@@ -96,7 +97,12 @@ def load_config():
     # value lambda extracts the value (if None/omitted use str value as-is)
     setting_map = {
         'db': {
-            'url': ('DB_URL', lambda x: x.startswith('sqlite:///') or x.startswith('postgresql'))
+            'url': ('DB_URL', lambda x: x.startswith('sqlite:///') or x.startswith('postgresql')),
+            'sqlite_synchronous': (
+                'SQLITE_SYNCHRONOUS',
+                lambda x: x.lower() in ('off', 'normal', 'full', 'extra'),
+                lambda x: x.lower(),
+            ),
         },
         'crypto': {'key_file': ('KEY_FILE',)},
         'net': {

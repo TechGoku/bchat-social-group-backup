@@ -11,6 +11,14 @@
 ;url = sqlite:///bsgs.db
 
 
+; SQLite only: the PRAGMA synchronous level used when the database is in WAL mode (which bsgs
+; enables automatically).  `normal` does not fsync on every commit: a power loss or OS crash can
+; lose the last few seconds of writes, but cannot corrupt the database.  `full` fsyncs every
+; commit, which is several times slower for write-heavy traffic.  One of: off, normal, full, extra.
+;
+;sqlite_synchronous = normal
+
+
 [crypto]
 
 ; Path to the x25519 private key file; this is a 32-byte file containing the raw private key data.
