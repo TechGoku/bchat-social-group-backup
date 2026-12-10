@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .. import crypto, db, config
+from .. import cache, crypto, db, config
 from ..db import query
 from ..web import app
 from .exc import NoSuchUser, BadPermission
@@ -58,7 +58,7 @@ class User:
         )
 
         if touch:
-            self._touch()
+            self.touch()
 
     def _refresh(
         self,
@@ -105,6 +105,7 @@ class User:
                     )
                     # No need to re-touch this user since we just created them:
                     self._touched = True
+                    cache.user_touches.record(row['id'])
 
         elif id is not None:
             row = query("SELECT * FROM users WHERE id = :u", u=id).fetchone()
@@ -199,17 +200,29 @@ class User:
             now=time.time(),
         )
         self._touched = True
+        cache.user_touches.record(self.id)
 
     def touch(self, force=False):
         """
         Updates the last activity time of this user.  This method only updates the first time it is
         called (and possibly not even then, if we auto-vivified the user row), unless `force` is set
         to True.
+
+        Polling clients make requests every few seconds, so unless forced this also skips the write
+        if this process already wrote it in the last `config.ACTIVITY_WRITE_INTERVAL` seconds.
         """
-        if not self._touched or force:
+        if force or (
+            not self._touched and cache.user_touches.due(self.id, config.ACTIVITY_WRITE_INTERVAL)
+        ):
             self._touch()
 
     def update_room_activity(self, room):
+        """
+        Records that this user is active in `room`.  Throttled like touch(): skipped if this process
+        already recorded it within the last `config.ACTIVITY_WRITE_INTERVAL` seconds.
+        """
+        if not cache.room_activity.due((self.id, room.id), config.ACTIVITY_WRITE_INTERVAL):
+            return
         query(
             """
             INSERT INTO room_users ("user", room) VALUES (:u, :r)

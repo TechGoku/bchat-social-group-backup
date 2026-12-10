@@ -93,6 +93,13 @@
 ;active_prune_threshold = 60
 
 
+; How often (in seconds) each server process writes a user's last-activity time, per user and per
+; room.  Polling clients would otherwise cause a database write on every request; activity is only
+; ever reported in days, so a minute of slack is invisible.  0 writes on every request.
+;
+;activity_write_interval = 60
+
+
 [messages]
 
 ; How long we keep message edit/deletion history, in days.
