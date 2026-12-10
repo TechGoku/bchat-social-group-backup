@@ -218,6 +218,9 @@ def handle_legacy_get_messages():
 def handle_comapct_poll():
     req_list = request.json
     result = list()
+    if len(req_list.get('requests', ())) > config.COMPACT_POLL_MAX_ROOMS:
+        app.logger.warning(f"compact_poll with more than {config.COMPACT_POLL_MAX_ROOMS} rooms")
+        abort(http.BAD_REQUEST)
     for req in req_list.get('requests', list()):
         try:
             r = handle_one_compact_poll(req)
