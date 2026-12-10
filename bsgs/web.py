@@ -6,6 +6,10 @@ import coloredlogs
 app = flask.Flask(__name__, template_folder=config.TEMPLATE_PATH, static_folder=config.STATIC_PATH)
 coloredlogs.install(milliseconds=True, isatty=True, logger=app.logger, level=config.LOG_LEVEL)
 
+# Refuse oversized request bodies with a 413 before they are read into memory (the server is often
+# directly reachable over HTTP, not only via onion requests).
+app.config['MAX_CONTENT_LENGTH'] = config.max_request_size()
+
 # Monkey-patch app.get/post/etc. for Flask <2 compatibility; this has to be before the imports,
 # below, because they depend on this existing.
 if not hasattr(flask.Flask, 'post'):
