@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+.pytest_cache/
+/venv/
+/.venv/
+
+# Runtime state that must never be committed
+/bsgs.db
+/bsgs.db-*
+/key_x25519
+/uploads/
+/omq.sock
