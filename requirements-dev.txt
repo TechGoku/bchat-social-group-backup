@@ -1,0 +1,6 @@
+# Development and test dependencies: pip install -r requirements-dev.txt
+-r requirements.txt
+
+pytest>=8
+# Used by the onion request tests
+pycryptodomex>=3.20,<4
