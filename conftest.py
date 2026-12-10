@@ -57,7 +57,7 @@ db_counter_ = 0
 # bchat startup and tear it down at bchat end.
 #
 # Under higher sqlalchemy this simply provides the pgsql url, and under sqlite this returns None.
-@pytest.fixture(scope="bchat")
+@pytest.fixture(scope="session")
 def pgsql(request):
     pgsql = request.config.getoption("--pgsql")
     if pgsql:
