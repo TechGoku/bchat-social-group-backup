@@ -13,6 +13,13 @@ Scenarios:
   legacy-behind   As above, but each room has 5 messages the client hasn't seen yet.
   modern-current  POST /sequence with messages/since + pollInfo for each room, X-BSGS signed,
                   cursors current.
+  modern-since    As modern-current but only the messages/since requests, which is what
+                  "SQL statements per messages/since" is measured with.
+
+Requests come from --clients distinct clients, each polling its own fixed set of
+--rooms-per-poll rooms, as an app does; every client polls once before the measurement starts, so
+what is reported is the steady state (first-poll writes and cache fills are excluded).  Caches and
+write throttles only help on repeat polls, so this matters.
 
 Run from the repository root, e.g.:
 
@@ -129,12 +136,19 @@ def seed(args):
                     sig=rng.randbytes(64),
                     dbconn=conn,
                 )
-            ids = [row[0] for row in db.query("SELECT id FROM messages WHERE room = :r", r=r, dbconn=conn)]
+            ids = [
+                row[0]
+                for row in db.query("SELECT id FROM messages WHERE room = :r", r=r, dbconn=conn)
+            ]
             for mid in rng.sample(ids, min(args.deleted, len(ids))):
                 db.query("DELETE FROM message_details WHERE id = :m", m=mid, dbconn=conn)
 
             # Two visible room mods and one hidden room admin per room:
-            for u, vis, admin in ((users[0], True, False), (users[1], True, False), (users[2], False, True)):
+            for u, vis, admin in (
+                (users[0], True, False),
+                (users[1], True, False),
+                (users[2], False, True),
+            ):
                 db.query(
                     """
                     INSERT INTO user_permission_overrides (room, "user", moderator, admin, visible_mod)
@@ -153,9 +167,13 @@ def seed(args):
     rooms = []
     for r in room_ids:
         token, seq, info = db.query(
-            "SELECT token, message_sequence, info_updates FROM rooms WHERE id = :r", r=r, dbconn=conn
+            "SELECT token, message_sequence, info_updates FROM rooms WHERE id = :r",
+            r=r,
+            dbconn=conn,
         ).first()
-        max_id = db.query("SELECT MAX(id) FROM messages WHERE room = :r", r=r, dbconn=conn).first()[0]
+        max_id = db.query("SELECT MAX(id) FROM messages WHERE room = :r", r=r, dbconn=conn).first()[
+            0
+        ]
         max_del = db.query(
             "SELECT MAX(seqno) FROM messages WHERE room = :r AND data IS NULL", r=r, dbconn=conn
         ).first()[0]
@@ -200,10 +218,23 @@ def x_bsgs_headers(sk, method, path, body=None):
     }
 
 
-def build_request(args, rooms, users, rng):
+def make_clients(args, rooms, users):
+    """
+    The polling clients: each is one user (not one of the moderators) who polls the same fixed
+    set of rooms every time, as an app does.  That matters: caches and write throttles only help
+    on repeat polls.
+    """
+    rng = random.Random(args.seed + 1)
+    return [
+        {'user': u, 'rooms': rng.sample(rooms, min(args.rooms_per_poll, len(rooms)))}
+        for u in users[4 : 4 + args.clients]
+    ]
+
+
+def build_request(args, clients, rng, client=None):
     """Returns (method, path, body bytes, headers) for one simulated poll."""
-    user = rng.choice(users)
-    mine = rng.sample(rooms, min(args.rooms_per_poll, len(rooms)))
+    client = client or rng.choice(clients)
+    user, mine = client['user'], client['rooms']
 
     if args.scenario.startswith('legacy'):
         behind = args.scenario == 'legacy-behind'
@@ -222,20 +253,25 @@ def build_request(args, rooms, users, rng):
     subreqs = []
     for r in mine:
         subreqs.append({'method': 'GET', 'path': f"/room/{r['token']}/messages/since/{r['seqno']}"})
-        subreqs.append({'method': 'GET', 'path': f"/room/{r['token']}/pollInfo/{r['info_updates']}"})
+        if args.scenario == 'modern-current':
+            subreqs.append(
+                {'method': 'GET', 'path': f"/room/{r['token']}/pollInfo/{r['info_updates']}"}
+            )
     body = json.dumps(subreqs).encode()
     headers = x_bsgs_headers(user['sk'], 'POST', '/sequence', body)
     headers['Content-Type'] = 'application/json'
     return 'POST', '/sequence', body, headers
 
 
-def run_worker(args, rooms, users, n_requests, worker_seed, results):
+def run_worker(args, clients, n_requests, worker_seed, results, *, each_client_once=False):
     rng = random.Random(worker_seed)
     latencies = []
     errors = 0
     with web.app.test_client() as client:
-        for _ in range(n_requests):
-            method, path, body, headers = build_request(args, rooms, users, rng)
+        for i in range(len(clients) if each_client_once else n_requests):
+            method, path, body, headers = build_request(
+                args, clients, rng, clients[i] if each_client_once else None
+            )
             start = time.perf_counter()
             r = client.open(path, method=method, data=body, headers=headers)
             latencies.append(time.perf_counter() - start)
@@ -248,16 +284,17 @@ def run_worker(args, rooms, users, n_requests, worker_seed, results):
     results.append((latencies, errors))
 
 
-def run_process(args, rooms, users, proc_idx, n_requests, queue):
+def run_process(args, clients, proc_idx, n_requests, queue):
     if proc_idx is not None:
         # Forked child: never reuse the parent's pooled connections.
         db.init_engine(args.db_url, bsgs_skip_init=True)
         counters.reset()
         counters.install(db.engine)
 
-    # Warm up (connection pools, statement caches) outside the measurement:
+    # Warm up outside the measurement: every client polls once, so what is measured is the steady
+    # state (connection pool and caches filled, first-poll activity writes done).
     warm = []
-    run_worker(args, rooms, users, min(20, n_requests), 1, warm)
+    run_worker(args, clients, 0, 1, warm, each_client_once=True)
     counters.reset()
 
     results = []
@@ -265,7 +302,7 @@ def run_process(args, rooms, users, proc_idx, n_requests, queue):
     threads = [
         threading.Thread(
             target=run_worker,
-            args=(args, rooms, users, per_thread, (proc_idx or 0) * 1000 + t + 2, results),
+            args=(args, clients, per_thread, (proc_idx or 0) * 1000 + t + 2, results),
         )
         for t in range(args.threads)
     ]
@@ -278,24 +315,48 @@ def run_process(args, rooms, users, proc_idx, n_requests, queue):
 
     lat = [x for r in results for x in r[0]]
     errors = sum(r[1] for r in results)
-    out = (lat, errors, elapsed, counters.selects, counters.writes, counters.other, counters.connects)
+    out = (
+        lat,
+        errors,
+        elapsed,
+        counters.selects,
+        counters.writes,
+        counters.other,
+        counters.connects,
+    )
     if queue is not None:
         queue.put(out)
     return out
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--scenario', choices=('legacy-current', 'legacy-behind', 'modern-current'), default='legacy-current')
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        '--scenario',
+        choices=('legacy-current', 'legacy-behind', 'modern-current', 'modern-since'),
+        default='legacy-current',
+    )
     ap.add_argument('--rooms', type=int, default=20)
     ap.add_argument('--users', type=int, default=500)
     ap.add_argument('--messages', type=int, default=500, help="messages per room")
     ap.add_argument('--deleted', type=int, default=50, help="deleted messages per room")
     ap.add_argument('--rooms-per-poll', type=int, default=5)
+    ap.add_argument(
+        '--clients',
+        type=int,
+        default=100,
+        help="distinct polling clients (users), each polling a fixed set of rooms",
+    )
     ap.add_argument('--requests', type=int, default=2000, help="total measured requests")
-    ap.add_argument('--procs', type=int, default=1, help="forked worker processes (like uwsgi processes)")
+    ap.add_argument(
+        '--procs', type=int, default=1, help="forked worker processes (like uwsgi processes)"
+    )
     ap.add_argument('--threads', type=int, default=1, help="threads per process")
-    ap.add_argument('--db', help="sqlite file path or postgresql:// url (default: a temp sqlite file)")
+    ap.add_argument(
+        '--db', help="sqlite file path or postgresql:// url (default: a temp sqlite file)"
+    )
     ap.add_argument('--seed', type=int, default=12345)
     ap.add_argument('--json', action='store_true', help="print a single JSON result line")
     args = ap.parse_args()
@@ -309,16 +370,19 @@ def main():
 
     db.init_engine(args.db_url)
     rooms, users = seed(args)
+    clients = make_clients(args, rooms, users)
     counters.install(db.engine)
 
     if args.procs <= 1:
-        outs = [run_process(args, rooms, users, None, args.requests, None)]
+        outs = [run_process(args, clients, None, args.requests, None)]
     else:
         db.engine.dispose()
         ctx = multiprocessing.get_context('fork')
         queue = ctx.Queue()
         procs = [
-            ctx.Process(target=run_process, args=(args, rooms, users, i, args.requests // args.procs, queue))
+            ctx.Process(
+                target=run_process, args=(args, clients, i, args.requests // args.procs, queue)
+            )
             for i in range(args.procs)
         ]
         for p in procs:
