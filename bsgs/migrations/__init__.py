@@ -10,6 +10,7 @@ from . import (
     message_views,
     new_columns,
     new_tables,
+    perf_indexes,
     room_accessible,
     room_moderators,
     seqno_etc,
@@ -47,6 +48,7 @@ def migrate(conn, *, check_only=False):
         user_permissions,
         file_message,
         import_hacks,
+        perf_indexes,
     ):
         changes = False
         if check_only:
