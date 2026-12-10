@@ -9,7 +9,7 @@ from bsgs.model.exc import NoSuchUser
 from bsgs.web import app
 
 SID = 'bd' + '0123456789abcdef' * 4
-TOKEN = ('ab' * 97)  # a legacy auth token is 97 bytes = 194 hex chars
+TOKEN = 'ab' * 97  # a legacy auth token is 97 bytes = 194 hex chars
 
 
 def test_abbreviate():
@@ -127,7 +127,6 @@ def test_persist_privkey_does_not_clobber(tmp_path, monkeypatch):
 
 import re  # noqa: E402
 
-from util import config_override  # noqa: E402
 
 VIEWER_HEADER_NAMES = ('Content-Security-Policy', 'X-Content-Type-Options', 'Referrer-Policy')
 
@@ -198,7 +197,8 @@ def test_viewer_page_has_no_inline_script_or_style(client, room):
     assert 'data-room="test-room"' in html
     assert 'data-poll-url="/room/test-room/messages/recent"' in html
 
-    js = open(os.path.join(os.path.dirname(__file__), '..', 'bsgs', 'static', 'view_room.js')).read()
+    js_path = os.path.join(os.path.dirname(__file__), '..', 'bsgs', 'static', 'view_room.js')
+    js = open(js_path).read()
     assert 'dataset.pollUrl' in js and 'dataset.room' in js
     assert 'window.poll_room_url' not in js and 'window.view_room' not in js
 

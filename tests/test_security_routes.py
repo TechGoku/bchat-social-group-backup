@@ -3,8 +3,6 @@
 import contextlib
 import re
 
-import pytest
-
 from bsgs.model.room import Room
 from bsgs.web import app
 
