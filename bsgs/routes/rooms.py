@@ -4,7 +4,8 @@ from ..web import app
 from . import auth
 
 from flask import abort, jsonify, g, Blueprint, request, make_response, Response
-from werkzeug.http import http_date, parse_options_header
+from werkzeug.http import http_date
+from ..http_compat import parse_options_header
 from os import path, fstat
 import urllib.parse
 import time
