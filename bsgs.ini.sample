@@ -100,6 +100,14 @@
 ;activity_write_interval = 60
 
 
+; Whether a poll for new messages or deletions may skip its database queries when the room has had
+; no new post, edit or deletion since the client's last poll.  This is checked against a counter
+; read from the database on every poll, so results are never out of date (even when the change was
+; made through another server process); it just saves the queries.  Set to false to always query.
+;
+;poll_cache = true
+
+
 [messages]
 
 ; How long we keep message edit/deletion history, in days.

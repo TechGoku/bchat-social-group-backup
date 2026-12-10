@@ -4,8 +4,9 @@ polling rooms every few seconds).
 
 Everything here is per process: each uwsgi worker has its own copy, nothing is shared, and nothing
 needs to be configured or run separately.  Every cache is bounded in size, and every cached value is
-either keyed on something that changes when the underlying data changes, or expires after a short,
-configurable time (see the `[rooms]` settings in bsgs.ini.sample and docs/performance.md).
+either validated against a counter that the database bumps whenever the underlying data changes, or
+expires after a short, configurable time (see the `[rooms]` settings in bsgs.ini.sample and
+docs/performance.md).
 """
 
 import threading
@@ -19,7 +20,8 @@ class TTLCache:
     A dict-like cache whose entries are only returned while younger than a caller-supplied TTL.
 
     The TTL is passed to get() rather than fixed at construction so that changing the config value
-    (e.g. from the test suite) takes effect immediately.  A TTL <= 0 disables the cache.
+    (e.g. from the test suite) takes effect immediately.  A TTL <= 0 disables the cache; a TTL of
+    None never expires entries (the caller must then validate whatever it gets back).
     """
 
     def __init__(self, max_size=10000):
@@ -30,11 +32,11 @@ class TTLCache:
 
     def get(self, key, ttl):
         """Returns the cached value for `key`, or None if missing, expired, or the cache is off."""
-        if not ttl or ttl <= 0:
+        if ttl is not None and (not ttl or ttl <= 0):
             return None
         with self._lock:
             entry = self._data.get(key)
-        if entry is None or time.monotonic() - entry[0] >= ttl:
+        if entry is None or (ttl is not None and time.monotonic() - entry[0] >= ttl):
             return None
         return entry[1]
 
@@ -97,13 +99,21 @@ class WriteThrottle:
             self._last.clear()
 
 
+def forget_room(room_id):
+    """Drops everything cached about a room (e.g. when it is deleted)."""
+    room_poll_state.invalidate(room_id)
+    room_mods.invalidate(room_id)
+
+
 def clear_all():
     """Empties every cache; called whenever the database engine is (re)initialized."""
     for c in _registry:
         c.clear()
 
 
-# room id => (max message id, max deleted-message seqno, message_sequence) for the poll fast path
+# room id => (room created, message_sequence it was validated against, max message id, max
+# deleted-message seqno, message_sequence when computed); see Room._poll_state().  Never expires:
+# validity is decided by comparing against the message_sequence of the freshly loaded room.
 room_poll_state = TTLCache()
 
 # room id => (info_updates, [(session_id, visible, admin), ...]) of all room mods/admins

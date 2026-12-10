@@ -28,6 +28,7 @@ UPLOAD_FILENAME_BAD = re.compile(r"[^\w+\-.'()@\[\]]+")
 ROOM_ACTIVE_PRUNE_THRESHOLD = 60 * 86400.0  # Seconds, but specified in config file as days
 ROOM_DEFAULT_ACTIVE_THRESHOLD = 7 * 86400.0  # Seconds, but specified in config file as days
 ACTIVITY_WRITE_INTERVAL = 60.0  # Seconds between a process's last-activity writes per user/room
+POLL_CACHE = True  # Whether polls may skip queries when the room's message counter is unchanged
 SQLITE_SYNCHRONOUS = 'normal'  # PRAGMA synchronous for sqlite databases in WAL mode
 MESSAGE_HISTORY_PRUNE_THRESHOLD = 30 * 86400.0  # Seconds, but specified in config file as days
 IMPORT_ADJUST_MS = 0
@@ -126,6 +127,7 @@ def load_config():
             'active_threshold': ('ROOM_DEFAULT_ACTIVE_THRESHOLD', None, days_to_seconds),
             'active_prune_threshold': ('ROOM_ACTIVE_PRUNE_THRESHOLD', None, days_to_seconds),
             'activity_write_interval': ('ACTIVITY_WRITE_INTERVAL', None, float),
+            'poll_cache': bool_opt('POLL_CACHE'),
         },
         'direct_messages': {'expiry': ('DM_EXPIRY', None, days_to_seconds)},
         'users': {'require_blind_keys': bool_opt('REQUIRE_BLIND_KEYS')},
