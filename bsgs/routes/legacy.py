@@ -6,7 +6,7 @@ from ..omq import send_mule
 from ..utils import jsonify_with_base64
 from ..model.room import Room, get_accessible_rooms, get_deletions_deprecated
 from ..model.user import User
-from ..model.exc import NoSuchRoom, NoSuchUser
+from ..model.exc import NoSuchRoom, NoSuchUser, PostRateLimited
 import nacl.exceptions
 
 # Legacy endpoints, to eventually be deleted.  These are invoked automatically if the client invokes
@@ -324,7 +324,10 @@ def process_legacy_file_upload_for_room(user, room, lifetime=config.UPLOAD_DEFAU
         abort(http.PAYLOAD_TOO_LARGE)
 
     filename = None  # legacy Bchat doesn't provide a filename, just a random blob
-    return room.upload_file(file_content, user, filename=filename, lifetime=lifetime)
+    try:
+        return room.upload_file(file_content, user, filename=filename, lifetime=lifetime)
+    except PostRateLimited:  # per-user upload quota exceeded
+        abort(http.TOO_MANY_REQUESTS)
 
 
 @legacy.post("/files")

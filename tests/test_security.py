@@ -299,3 +299,107 @@ def test_token_epoch_migration(db):
     bdb.metadata.reflect(bind=bdb.engine, views=True)
     assert 'legacy_token_epochs' in bdb.metadata.tables
     assert not token_epoch.migrate(appdb, check_only=False)
+
+
+# --- per-user upload quota -------------------------------------------------------------------
+
+from request import bsgs_post_raw  # noqa: E402
+
+
+def new_upload(client, room, user, data=b"x" * 100):
+    return bsgs_post_raw(client, f"/room/{room.token}/file", data, user)
+
+
+def legacy_upload(client, room, token, data=b"x" * 100):
+    return client.post(
+        "/legacy/files",
+        json={'file': utils.encode_base64(data)},
+        headers={"Room": room.token, "Authorization": token},
+    )
+
+
+def test_upload_quota_count(client, room, room2, user, user2):
+    with config_override(UPLOAD_QUOTA_COUNT=3, UPLOAD_QUOTA_SIZE=0):
+        for _ in range(3):
+            assert new_upload(client, room, user).status_code == 201
+        # The quota is per user, across all rooms:
+        assert new_upload(client, room, user).status_code == 429
+        assert new_upload(client, room2, user).status_code == 429
+        # ...and other users are unaffected:
+        assert new_upload(client, room, user2).status_code == 201
+    # Back to the (much higher) default:
+    assert new_upload(client, room, user).status_code == 201
+
+
+def test_upload_quota_size(client, room, user):
+    with config_override(UPLOAD_QUOTA_COUNT=0, UPLOAD_QUOTA_SIZE=1000):
+        assert new_upload(client, room, user, b"x" * 600).status_code == 201
+        assert new_upload(client, room, user, b"x" * 401).status_code == 429
+        # A refused upload doesn't use up quota:
+        assert new_upload(client, room, user, b"x" * 400).status_code == 201
+        assert new_upload(client, room, user, b"x").status_code == 429
+
+
+def test_upload_quota_window_and_disabled(client, room, user):
+    with config_override(UPLOAD_QUOTA_COUNT=1, UPLOAD_QUOTA_SIZE=0):
+        assert new_upload(client, room, user).status_code == 201
+        assert new_upload(client, room, user).status_code == 429
+        # Uploads older than the window no longer count:
+        query("UPDATE files SET uploaded = uploaded - 90000")
+        assert new_upload(client, room, user).status_code == 201
+        assert new_upload(client, room, user).status_code == 429
+    with config_override(UPLOAD_QUOTA_COUNT=0, UPLOAD_QUOTA_SIZE=0):
+        for _ in range(5):
+            assert new_upload(client, room, user).status_code == 201
+
+
+def test_upload_quota_default_is_generous(client, room, user):
+    assert config.UPLOAD_QUOTA_COUNT >= 100
+    assert config.UPLOAD_QUOTA_SIZE >= 20 * config.UPLOAD_FILE_MAX_SIZE
+    for _ in range(25):
+        assert new_upload(client, room, user).status_code == 201
+
+
+def test_upload_quota_exempts_moderators(client, room, room2, mod, admin, global_mod, user):
+    with config_override(UPLOAD_QUOTA_COUNT=1, UPLOAD_QUOTA_SIZE=0):
+        for u in (mod, admin, global_mod):
+            for _ in range(3):
+                assert new_upload(client, room, u).status_code == 201
+        # A moderator of one room is not exempt in another room (the quota counts all rooms):
+        assert new_upload(client, room2, mod).status_code == 429
+        assert new_upload(client, room, user).status_code == 201
+        assert new_upload(client, room, user).status_code == 429
+
+
+def test_upload_quota_legacy(client, room, room2, user):
+    token = solve_challenge(client, room, user.ed_key)
+    with config_override(UPLOAD_QUOTA_COUNT=2, UPLOAD_QUOTA_SIZE=0):
+        for _ in range(2):
+            r = legacy_upload(client, room, token)
+            assert r.status_code == 200
+            assert r.json['status_code'] == 200
+        r = legacy_upload(client, room, token)
+        assert r.status_code == 429
+        # Uploads through the other API count towards the same quota:
+        assert new_upload(client, room, user).status_code == 429
+    r = legacy_upload(client, room, token)
+    assert r.status_code == 200
+
+
+def test_upload_quota_migration(db):
+    from bsgs import db as bdb
+    from bsgs.migrations import upload_quota
+    from bsgs.migrations.exc import DatabaseUpgradeRequired
+    from bsgs.web import appdb
+
+    query("DROP INDEX files_uploader")
+    bdb.metadata.clear()
+    bdb.metadata.reflect(bind=bdb.engine, views=True)
+
+    with pytest.raises(DatabaseUpgradeRequired):
+        upload_quota.migrate(appdb, check_only=True)
+    assert upload_quota.migrate(appdb, check_only=False)
+
+    bdb.metadata.clear()
+    bdb.metadata.reflect(bind=bdb.engine, views=True)
+    assert not upload_quota.migrate(appdb, check_only=False)

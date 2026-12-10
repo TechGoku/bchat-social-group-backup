@@ -807,6 +807,9 @@ def upload_file(room):
     - 404 Not Found — Returned if the room does not exist, or is configured as inaccessible (and
       this user doesn't have access).
 
+    - 429 Too Many Requests — Returned if the user has exceeded the server's upload quota (a limit
+      on uploads per user per day, across all rooms; moderators are exempt).
+
     # Return value
 
     On successful upload this endpoint returns a 201 (Created) status code (*not* 200), with a JSON
@@ -828,7 +831,10 @@ def upload_file(room):
                 filename = cd[1]['filename']
 
     # 1 hour lifetime before link to post
-    id = room.upload_file(request.data, g.user, filename=filename, lifetime=3600.0)
+    try:
+        id = room.upload_file(request.data, g.user, filename=filename, lifetime=3600.0)
+    except exc.PostRateLimited:
+        abort(http.TOO_MANY_REQUESTS)
     resp = make_response(jsonify({"id": id}))
     resp.status_code = http.CREATED
     return resp

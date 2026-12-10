@@ -1416,6 +1416,26 @@ class Room:
         if not self.check_upload(uploader):
             raise BadPermission()
 
+        # Per-user upload quota (across all rooms) so that one account can't fill the disk; legacy
+        # uploads in particular are kept for the full expiry even if never attached to a post.
+        # Moderators are exempt (e.g. room images).
+        if (config.UPLOAD_QUOTA_COUNT or config.UPLOAD_QUOTA_SIZE) and not self.check_moderator(
+            uploader
+        ):
+            count, size = query(
+                """
+                SELECT COUNT(*), COALESCE(SUM(size), 0) FROM files
+                WHERE uploader = :u AND uploaded >= :since
+                """,
+                u=uploader.id,
+                since=time.time() - config.UPLOAD_QUOTA_WINDOW,
+            ).first()
+            if (config.UPLOAD_QUOTA_COUNT and count >= config.UPLOAD_QUOTA_COUNT) or (
+                config.UPLOAD_QUOTA_SIZE and size + len(content) > config.UPLOAD_QUOTA_SIZE
+            ):
+                app.logger.warning(f"Upload by {uploader} to {self} refused: upload quota reached")
+                raise PostRateLimited("upload quota exceeded")
+
         files_dir = os.path.join(config.UPLOAD_PATH, self.token)
         os.makedirs(files_dir, exist_ok=True)
 
