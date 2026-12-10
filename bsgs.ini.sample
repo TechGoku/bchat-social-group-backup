@@ -108,6 +108,14 @@
 ;poll_cache = true
 
 
+; How long (in seconds) a server process may cache a room's moderator list.  Adding or removing a
+; visible moderator is seen immediately.  Changing only whether a moderator is publicly visible, or
+; adding or removing a hidden global moderator, is seen immediately by the server process that made
+; the change, and up to this long later by the others.  0 disables this cache.
+;
+;moderator_cache_ttl = 10
+
+
 [messages]
 
 ; How long we keep message edit/deletion history, in days.

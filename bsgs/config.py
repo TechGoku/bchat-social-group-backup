@@ -29,6 +29,7 @@ ROOM_ACTIVE_PRUNE_THRESHOLD = 60 * 86400.0  # Seconds, but specified in config f
 ROOM_DEFAULT_ACTIVE_THRESHOLD = 7 * 86400.0  # Seconds, but specified in config file as days
 ACTIVITY_WRITE_INTERVAL = 60.0  # Seconds between a process's last-activity writes per user/room
 POLL_CACHE = True  # Whether polls may skip queries when the room's message counter is unchanged
+MODS_CACHE_TTL = 10.0  # Seconds; max staleness of room moderator lists (see docs/performance.md)
 SQLITE_SYNCHRONOUS = 'normal'  # PRAGMA synchronous for sqlite databases in WAL mode
 MESSAGE_HISTORY_PRUNE_THRESHOLD = 30 * 86400.0  # Seconds, but specified in config file as days
 IMPORT_ADJUST_MS = 0
@@ -128,6 +129,7 @@ def load_config():
             'active_prune_threshold': ('ROOM_ACTIVE_PRUNE_THRESHOLD', None, days_to_seconds),
             'activity_write_interval': ('ACTIVITY_WRITE_INTERVAL', None, float),
             'poll_cache': bool_opt('POLL_CACHE'),
+            'moderator_cache_ttl': ('MODS_CACHE_TTL', None, float),
         },
         'direct_messages': {'expiry': ('DM_EXPIRY', None, days_to_seconds)},
         'users': {'require_blind_keys': bool_opt('REQUIRE_BLIND_KEYS')},

@@ -266,6 +266,7 @@ class User:
         u.global_admin = admin
         u.global_moderator = True
         u.visible_mod = visible
+        cache.room_mods.clear()  # global mods show up in every room's moderator list
 
     def remove_moderator(self, *, removed_by: User, remove_admin_only: bool = False):
         """Removes this user's global moderator/admin status, if set."""
@@ -286,6 +287,7 @@ class User:
         )
         self.global_admin = False
         self.global_moderator = False
+        cache.room_mods.clear()
 
     def ban(self, *, banned_by: User, timeout: Optional[float] = None):
         """

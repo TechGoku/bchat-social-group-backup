@@ -1049,16 +1049,11 @@ class Room:
         ([public_mods], [public_admins], [hidden_mods], [hidden_admins])
         """
 
-        visible_clause = "" if self.check_moderator(user) else "AND visible_mod"
+        show_hidden = self.check_moderator(user)
         m, hm, a, ha = [], [], [], []
-        for session_id, visible, admin in query(
-            f"""
-            SELECT session_id, visible_mod, admin FROM room_moderators
-            WHERE room = :r {visible_clause}
-            ORDER BY session_id
-            """,
-            r=self.id,
-        ):
+        for session_id, visible, admin in self._all_mods():
+            if not visible and not show_hidden:
+                continue
             if session_id[0:2] == "ff" and session_id[2:] == crypto.server_pubkey_hex:
                 # Skip the system user which isn't really a moderator/admin account
                 continue
@@ -1066,6 +1061,35 @@ class Room:
             ((a if admin else m) if visible else (ha if admin else hm)).append(session_id)
 
         return m, a, hm, ha
+
+    def _all_mods(self):
+        """
+        Returns (session_id, visible, admin) rows of every room and global mod/admin of this room,
+        ordered by session_id, including hidden ones (get_mods() filters by viewer).
+
+        Cached per process, keyed by the room's `info_updates` counter: adding or removing a mod
+        bumps it (via database triggers) and so is seen immediately.  Changes that do not bump it
+        (toggling only a mod's visibility, or adding/removing a hidden global mod) are seen
+        immediately if made through this process (see the invalidations in set_moderator and
+        remove_moderator) and within `config.MODS_CACHE_TTL` seconds if made through another.
+        """
+        cached = cache.room_mods.get(self.id, config.MODS_CACHE_TTL)
+        if cached is not None and cached[0] == self.info_updates:
+            return cached[1]
+
+        rows = [
+            tuple(r)
+            for r in query(
+                """
+                SELECT session_id, visible_mod, admin FROM room_moderators
+                WHERE room = :r
+                ORDER BY session_id
+                """,
+                r=self.id,
+            )
+        ]
+        cache.room_mods.put(self.id, (self.info_updates, rows))
+        return rows
 
     def get_all_moderators(self):
         """Returns a tuple of lists of all moderators and admins of the room.  This only includes
@@ -1142,6 +1166,8 @@ class Room:
                     f"{added_by} set {u} as {'admin' if admin else 'moderator'} of {self}"
                 )
 
+        cache.room_mods.invalidate(self.id)
+
     def remove_moderator(self, user: User, *, removed_by: User, remove_admin_only: bool = False):
         """
         Remove `user` as a moderator/admin of this room.  Requires admin permission.
@@ -1166,6 +1192,8 @@ class Room:
 
         if user.id in self._perm_cache:
             del self._perm_cache[user.id]
+
+        cache.room_mods.invalidate(self.id)
 
         app.logger.info(f"{removed_by} removed {user} as mod/admin of {self}")
 
