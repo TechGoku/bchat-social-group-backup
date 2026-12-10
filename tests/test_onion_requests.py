@@ -209,8 +209,10 @@ def test_v4_authenticated(room, mod, client):
 def v4_post_body():
     from flask import request, jsonify, Response
 
-    if request.json is not None:
-        return jsonify({"json": request.json})
+    from bsgs.utils import request_json
+
+    if request_json() is not None:
+        return jsonify({"json": request_json()})
     print(f"rd: {request.data}")
     return Response(
         f"not json ({request.content_type}): {request.data.decode()}".encode(),

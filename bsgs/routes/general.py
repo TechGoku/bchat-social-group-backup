@@ -146,7 +146,7 @@ def batch(_sequential=False):
       otherwise it will be base64 encoded data.
     """
 
-    subreqs = request.json
+    subreqs = utils.request_json()
     if not isinstance(subreqs, list):
         abort(http.BAD_REQUEST)
 

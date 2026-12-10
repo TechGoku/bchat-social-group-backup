@@ -1,10 +1,10 @@
-from .. import db, http
+from .. import db, http, utils
 from ..model import room as mroom
 from ..model.user import User
 from ..web import app
 from . import auth
 
-from flask import abort, jsonify, g, Blueprint, request
+from flask import abort, jsonify, g, Blueprint
 
 # User-related routes
 
@@ -171,7 +171,7 @@ def set_mod(sid):
 
     user = User(session_id=sid, try_blinding=True)
 
-    req = request.json
+    req = utils.request_json()
 
     rooms, global_mod = extract_rooms_or_global(req)
 
@@ -297,7 +297,7 @@ def ban_user(sid):
     """
 
     user = User(session_id=sid, try_blinding=True)
-    req = request.json
+    req = utils.request_json()
     rooms, global_ban = extract_rooms_or_global(req, admin=False)
 
     timeout = req.get('timeout')
@@ -365,7 +365,7 @@ def unban_user(sid):
     """
 
     user = User(session_id=sid, try_blinding=True)
-    rooms, global_ban = extract_rooms_or_global(request.json, admin=False)
+    rooms, global_ban = extract_rooms_or_global(utils.request_json(), admin=False)
 
     if rooms:
         with db.transaction():

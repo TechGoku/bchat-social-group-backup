@@ -128,8 +128,10 @@ def batch_test_endpoint3():
 def batch_test_endpoint4():
     from flask import request, jsonify, Response
 
-    if request.json is not None:
-        return jsonify({"echo": request.json})
+    from bsgs.utils import request_json
+
+    if request_json() is not None:
+        return jsonify({"echo": request_json()})
     return Response(f"echo: {request.data.decode()}".encode(), mimetype='text/plain')
 
 
