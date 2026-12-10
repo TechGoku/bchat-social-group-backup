@@ -80,7 +80,7 @@ def legacy_check_user_room(
         except NoSuchRoom:
             abort(http.NOT_FOUND)
 
-    user = User(session_id=pubkey, autovivify=True, touch=update_activity)
+    user = _request_user(pubkey, touch=update_activity)
 
     if not no_perms:
         if not room.check_permission(user, **perms):
@@ -212,6 +212,21 @@ def handle_legacy_get_messages():
             ],
         }
     )
+
+
+def _request_user(pubkey, *, touch):
+    """
+    Returns the User for `pubkey`, looked up at most once per request: a compact_poll names the same
+    user for every room it polls.  Only the user's id and bchat id are used by callers, and
+    permissions are always checked fresh, so reusing the object within a request is safe.
+    """
+    users = g.setdefault('legacy_users', {})
+    user = users.get(pubkey)
+    if user is None:
+        user = users[pubkey] = User(session_id=pubkey, autovivify=True, touch=touch)
+    elif touch:
+        user.touch()
+    return user
 
 
 @legacy.post("/compact_poll")
