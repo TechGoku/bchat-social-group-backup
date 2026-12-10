@@ -107,3 +107,37 @@ def test_pin_authenticated_still_works(client, room, user, admin):
     assert [p['id'] for p in Room(token=room.token).pinned_messages] == [msg]
     assert bsgs_post(client, f'/room/{room.token}/unpin/all', {}, admin).status_code == 200
     assert not Room(token=room.token).pinned_messages
+
+
+# --- X-BSGS-Timestamp window -----------------------------------------------------------------
+
+
+def get_with_offset(client, user, off):
+    from auth import x_bsgs_for
+
+    headers = x_bsgs_for(user, 'GET', '/capabilities', timestamp_off=off)
+    return client.get('/capabilities', headers=headers)
+
+
+def test_auth_window_default_unchanged(client, user):
+    from bsgs import config
+
+    assert config.AUTH_WINDOW == 86400
+    assert get_with_offset(client, user, 86399).status_code == 200
+    assert get_with_offset(client, user, -86399).status_code == 200
+    assert get_with_offset(client, user, 86402).status_code == 425
+    assert get_with_offset(client, user, -86402).status_code == 425
+
+
+def test_auth_window_configurable(client, user):
+    from util import config_override
+
+    with config_override(AUTH_WINDOW=300):
+        assert get_with_offset(client, user, 0).status_code == 200
+        assert get_with_offset(client, user, 290).status_code == 200
+        assert get_with_offset(client, user, -290).status_code == 200
+        r = get_with_offset(client, user, 310)
+        assert r.status_code == 425
+        assert r.data == b'Invalid authentication: X-BSGS-Timestamp is too far from current time'
+        assert get_with_offset(client, user, -310).status_code == 425
+        assert get_with_offset(client, user, 3600).status_code == 425

@@ -27,7 +27,8 @@ from functools import wraps
 # (within a reasonable time frame) and so should be randomly generated for each request.
 #
 # X-BSGS-Timestamp -- unix integer timestamp, expressed in the usual human (base 10) notation.  The
-# timestamp must be with ±24 hours of the BSGS server time when the request is received.
+# timestamp must be with ±24 hours (configurable via [users] auth_window) of the BSGS server time
+# when the request is received.
 #
 # X-BSGS-Signature -- Ed25519 signature (passed in base64 encoding) of:
 #
@@ -193,8 +194,8 @@ def handle_http_auth():
     Request response.  Otherwise this can return a request error of:
     - 401 Unauthorized -- invalid signature, for example because of nonce reuse or signature
       verification failure
-    - 425 Too Early -- if the timestamp is too far from the server time (more than 24h off), or the
-      client is attempting to reuse a nonce.
+    - 425 Too Early -- if the timestamp is too far from the server time (more than 24h off, or the
+      configured [users] auth_window), or the client is attempting to reuse a nonce.
     - 403 Forbidden -- if the user validated successfully but is globally banned from the server.
     In either case we write an error description as plain text body of the error response.
     """
@@ -285,7 +286,7 @@ def handle_http_auth():
     # Parameter value validation
 
     now = time.time()
-    if not now - 24 * 60 * 60 <= ts <= now + 24 * 60 * 60:
+    if not now - config.AUTH_WINDOW <= ts <= now + config.AUTH_WINDOW:
         abort_with_reason(
             http.TOO_EARLY, "Invalid authentication: X-BSGS-Timestamp is too far from current time"
         )
