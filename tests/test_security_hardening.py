@@ -50,3 +50,74 @@ def test_request_paths_are_abbreviated_in_logs(client, room, caplog):
     assert r.status_code == 200 and r.json[0]['code'] == 401
     assert "Sub-request for DELETE" in caplog.text
     assert SID not in caplog.text
+
+
+# --- key file ---------------------------------------------------------------------------------
+
+import os  # noqa: E402
+import stat  # noqa: E402
+
+from bsgs import crypto  # noqa: E402
+
+
+@pytest.fixture
+def open_umask():
+    old = os.umask(0)
+    yield
+    os.umask(old)
+
+
+def test_key_file_created_private_and_atomically(tmp_path, open_umask):
+    path = str(tmp_path / "key_x25519")
+    assert crypto.write_new_key_file(path, b"A" * 32)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert open(path, 'rb').read() == b"A" * 32
+    # No temporary files left behind:
+    assert os.listdir(tmp_path) == ["key_x25519"]
+
+    # Never overwrites an existing key (e.g. lost race with another worker starting up):
+    assert not crypto.write_new_key_file(path, b"B" * 32)
+    assert open(path, 'rb').read() == b"A" * 32
+    assert os.listdir(tmp_path) == ["key_x25519"]
+
+
+def test_key_file_permission_warning(tmp_path, caplog):
+    path = str(tmp_path / "key_x25519")
+    assert crypto.write_new_key_file(path, b"A" * 32)
+
+    with caplog.at_level(logging.WARNING):
+        assert not crypto.warn_if_key_file_exposed(path)
+        assert "SECURITY WARNING" not in caplog.text
+
+        for mode in (0o640, 0o644, 0o604, 0o660, 0o666):
+            caplog.clear()
+            os.chmod(path, mode)
+            assert crypto.warn_if_key_file_exposed(path)
+            assert "SECURITY WARNING" in caplog.text
+            assert path in caplog.text and f"{mode:04o}" in caplog.text
+
+        for mode in (0o400, 0o600, 0o700):
+            caplog.clear()
+            os.chmod(path, mode)
+            assert not crypto.warn_if_key_file_exposed(path)
+            assert caplog.text == ""
+
+    # A missing file is not this function's problem:
+    assert not crypto.warn_if_key_file_exposed(str(tmp_path / "nope"))
+
+
+def test_persist_privkey_does_not_clobber(tmp_path, monkeypatch):
+    path = tmp_path / "key"
+    path.write_bytes(b"C" * 32)
+    monkeypatch.setattr(crypto.config, "KEY_FILE", str(path))
+    monkeypatch.setattr(crypto, "ephemeral_privkey", True)
+    with pytest.raises(RuntimeError):
+        crypto.persist_privkey()
+    assert path.read_bytes() == b"C" * 32
+
+    path.unlink()
+    monkeypatch.setattr(crypto, "ephemeral_privkey", True)
+    crypto.persist_privkey()
+    assert path.read_bytes() == crypto._privkey.encode()
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert not crypto.ephemeral_privkey
