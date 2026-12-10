@@ -502,7 +502,7 @@ def test_small_subgroups(client, db):
     B = server_pubkey
     headers = x_bsgs(a, B, 'GET', '/auth_test/whoami')
 
-    assert headers['X-BSGS-Pubkey'].startswith('bd')
+    assert headers['X-BSGS-Pubkey'].startswith('00')
     A = bytes.fromhex(headers['X-BSGS-Pubkey'][2:])
 
     assert A == a.verify_key.encode()
@@ -517,7 +517,7 @@ def test_small_subgroups(client, db):
     if hasattr(sodium, 'crypto_core_ed25519_is_valid_point'):
         assert not sodium.crypto_core_ed25519_is_valid_point(Abad)
 
-    headers['X-BSGS-Pubkey'] = 'bd' + Abad.hex()
+    headers['X-BSGS-Pubkey'] = '00' + Abad.hex()
 
     r = client.get("/auth_test/whoami", headers=headers)
     assert r.status_code == 400
@@ -525,7 +525,7 @@ def test_small_subgroups(client, db):
 
     # Now try with a blinded id:
     headers = x_bsgs(a, B, 'GET', '/auth_test/whoami', blinded=True)
-    assert headers['X-BSGS-Pubkey'].startswith('bd')
+    assert headers['X-BSGS-Pubkey'].startswith('15')
     A = bytes.fromhex(headers['X-BSGS-Pubkey'][2:])
 
     Abad = sodium.crypto_core_ed25519_add(
@@ -535,7 +535,7 @@ def test_small_subgroups(client, db):
     if hasattr(sodium, 'crypto_core_ed25519_is_valid_point'):
         assert not sodium.crypto_core_ed25519_is_valid_point(Abad)
 
-    headers['X-BSGS-Pubkey'] = 'bd' + Abad.hex()
+    headers['X-BSGS-Pubkey'] = '15' + Abad.hex()
     r = client.get("/auth_test/whoami", headers=headers)
     assert r.status_code == 400
     assert r.data == b'Invalid authentication: given X-BSGS-Pubkey is not a valid Ed25519 pubkey'
