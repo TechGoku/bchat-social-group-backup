@@ -15,8 +15,8 @@ KEY_FILE = 'key_x25519'
 URL_BASE = 'http://example.net'
 HTTP_SHOW_INDEX = True
 HTTP_SHOW_RECENT = True
-OMQ_LISTEN = 'tcp://*:22028'
-OMQ_INTERNAL = 'ipc://./omq.sock'
+OMQ_LISTEN = 'tcp://*:22028'  # Deprecated, unused
+OMQ_INTERNAL = 'ipc://./omq.sock'  # Deprecated, unused
 LOG_LEVEL = 'WARNING'
 DM_EXPIRY = 15 * 86400.0  # Seconds, but specified in config file as days
 UPLOAD_DEFAULT_EXPIRY = 15 * 86400.0  # Seconds (or None), but specified in config file as days
@@ -160,6 +160,12 @@ def load_config():
 
             logger.debug(f"Set config.{conf[0]} = {value}")
             globals()[conf[0]] = value
+
+            if conf[0] in ('OMQ_LISTEN', 'OMQ_INTERNAL'):
+                logger.warning(
+                    f"Config setting [{s}].{opt} in {conf_ini} is deprecated and ignored: "
+                    "OxenMQ is no longer used"
+                )
 
 
 try:
