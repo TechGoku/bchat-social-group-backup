@@ -831,10 +831,7 @@ def upload_file(room):
                 filename = cd[1]['filename']
 
     # 1 hour lifetime before link to post
-    try:
-        id = room.upload_file(request.data, g.user, filename=filename, lifetime=3600.0)
-    except exc.PostRateLimited:
-        abort(http.TOO_MANY_REQUESTS)
+    id = room.upload_file(request.data, g.user, filename=filename, lifetime=3600.0)
     resp = make_response(jsonify({"id": id}))
     resp.status_code = http.CREATED
     return resp
@@ -959,10 +956,7 @@ def delete_all_posts(room, sid):
     - 403 Forbidden — if the invoking user does not have access to the room.
     - 404 Not Found — if the user we are deleting posts from made no posts in this room.
     """
-    try:
-        user = muser.User(session_id=sid, autovivify=False)
-    except exc.NoSuchUser:
-        abort(http.NOT_FOUND)
+    user = muser.User(session_id=sid, autovivify=False)
     deleted, _ = room.delete_all_posts(user, deleter=g.user)
     if not deleted:
         abort(http.NOT_FOUND)

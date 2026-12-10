@@ -1,6 +1,6 @@
 from ..web import app
 from .. import http
-import flask
+from werkzeug.exceptions import default_exceptions
 
 
 class NotFound(LookupError):
@@ -86,22 +86,27 @@ class PostRateLimited(PostRejected):
         super().__init__("Rate limited" if msg is None else msg)
 
 
-# Map uncaught model exceptions into flask http exceptions
+# Map uncaught model exceptions into HTTP error responses.  The handlers must *return* the HTTP
+# exception (a response, just as flask does for an `abort()` from a view): raising it from inside an
+# error handler (flask.abort) is not handled by flask, which turns that into a 500 Internal Server
+# Error (and propagates it out of the test client).
 @app.errorhandler(NotFound)
 def abort_bad_room(e):
-    flask.abort(http.NOT_FOUND)
+    return default_exceptions[http.NOT_FOUND]()
 
 
 @app.errorhandler(BadPermission)
 def abort_perm_denied(e):
-    flask.abort(http.FORBIDDEN)
+    return default_exceptions[http.FORBIDDEN]()
 
 
+# Covers PostRejected itself (e.g. a message refused by the profanity filter) and its subclass
+# PostRateLimited, which is the one clients actually need to see as a "slow down" error.
 @app.errorhandler(PostRejected)
 def abort_post_rejected(e):
-    flask.abort(http.TOO_MANY_REQUESTS)
+    return default_exceptions[http.TOO_MANY_REQUESTS]()
 
 
 @app.errorhandler(InvalidData)
 def abort_invalid_data(e):
-    flask.abort(http.BAD_REQUEST)
+    return default_exceptions[http.BAD_REQUEST]()

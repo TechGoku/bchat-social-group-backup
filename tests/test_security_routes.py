@@ -8,6 +8,10 @@ from bsgs.web import app
 
 from request import bsgs_delete, bsgs_post
 
+# Imported at collection time: test_onion_requests registers test routes on import, which Flask
+# refuses once the app has handled a request.
+from test_onion_requests import build_payload, decrypt_reply  # noqa: E402
+
 SID = 'bd' + '00' * 32
 
 
@@ -189,3 +193,99 @@ def test_banned_user_rejected_before_signature_check(client, room, banned_user):
     assert client.get('/capabilities', headers=headers).status_code == 403
     headers['X-BSGS-Signature'] = corrupt(headers['X-BSGS-Signature'])
     assert client.get('/capabilities', headers=headers).status_code == 403
+
+
+# --- model exceptions must map to HTTP errors, not 500s --------------------------------------
+
+
+def test_model_exception_handlers_return_responses():
+    from bsgs.model import exc
+
+    cases = [
+        (exc.NoSuchRoom('x'), 404),
+        (exc.NoSuchFile(1), 404),
+        (exc.NoSuchUser(SID), 404),
+        (exc.NoSuchPost(1), 404),
+        (exc.BadPermission(), 403),
+        (exc.PostRejected(), 429),
+        (exc.PostRateLimited(), 429),
+        (exc.InvalidData(), 400),
+    ]
+    with production_error_handling(), app.test_request_context():
+        for e, status in cases:
+            # (flask's own flow: a handler that raises instead of returning would blow up here)
+            rv = app.handle_user_exception(e)
+            assert app.make_response(rv).status_code == status, repr(e)
+
+
+def test_model_exceptions_through_routes_in_production_mode(client, room, user, user2, mod):
+    from bsgs import utils
+    from util import config_override
+
+    msg = room.add_post(user, b"hello", b'\0' * 64)['id']
+    with production_error_handling():
+        # BadPermission raised by the model (not an admin; not the author nor a moderator):
+        assert bsgs_post(client, f'/room/{room.token}/pin/{msg}', {}, user).status_code == 403
+        assert bsgs_post(client, f'/room/{room.token}/unpin/all', {}, user).status_code == 403
+        assert bsgs_delete(client, f'/room/{room.token}/message/{msg}', user2).status_code == 403
+        url = f'/room/{room.token}/all/{user.session_id}'
+        assert bsgs_delete(client, url, user2).status_code == 403
+
+        # NoSuchUser raised by the model:
+        assert bsgs_delete(client, f'/room/{room.token}/all/{SID}', mod).status_code == 404
+
+        # InvalidData raised by the model (wrong signature size):
+        post = {'data': utils.encode_base64(b'x'), 'signature': utils.encode_base64(b'short')}
+        assert bsgs_post(client, f'/room/{room.token}/message', post, user).status_code == 400
+
+        # PostRateLimited raised by the model (upload quota), including through legacy uploads:
+        from request import bsgs_post_raw
+
+        with config_override(UPLOAD_QUOTA_COUNT=1, UPLOAD_QUOTA_SIZE=0):
+            url = f'/room/{room.token}/file'
+            assert bsgs_post_raw(client, url, b'x', user2).status_code == 201
+            assert bsgs_post_raw(client, url, b'x', user2).status_code == 429
+
+        # ...and via a batch request, where this used to be reported as a 500 subrequest:
+        sub = [{'method': 'POST', 'path': f'/room/{room.token}/pin/{msg}', 'json': {}}]
+        r = bsgs_post(client, '/batch', sub, user)
+        assert r.status_code == 200 and [x['code'] for x in r.json] == [403]
+
+
+def test_model_exceptions_through_onion_requests(client, room, user, user2):
+    import json
+
+    from bsgs import utils
+
+    msg = room.add_post(user, b"hello", b'\0' * 64)['id']
+
+    with production_error_handling():
+        # v3 legacy request: a user deleting someone else's message (BadPermission from the model)
+        token = utils.make_legacy_token(user2.session_id).hex()
+        req = {
+            'method': 'POST',
+            'endpoint': 'delete_messages',
+            'body': json.dumps({'ids': [msg]}),
+            'headers': {'Room': room.token},
+            'auth_code': token,
+        }
+        r = client.post("/beldex/v3/lsrpc", data=build_payload(req, v=3, enc_type="xchacha20"))
+        assert r.status_code == 200
+        assert decrypt_reply(r.data, v=3, enc_type="xchacha20")[0] == {'status_code': 403}
+
+        # v4 request: pinning without admin permission
+        from auth import x_bsgs_for
+
+        path = f'/room/{room.token}/pin/{msg}'
+        req = {'method': 'POST', 'endpoint': path}
+        req['headers'] = x_bsgs_for(user, 'POST', path, b'{}')
+        req['headers']['content-type'] = 'application/json'
+        data = build_payload(req, b'{}', v=4, enc_type="xchacha20")
+        r = client.post("/beldex/v4/lsrpc", data=data)
+        assert r.status_code == 200
+        info, body = decrypt_reply(r.data, v=4, enc_type="xchacha20")
+        assert info['code'] == 403
+
+    # Nothing was deleted or pinned:
+    assert room.get_messages_for(user, recent=True)
+    assert not Room(token=room.token).pinned_messages
