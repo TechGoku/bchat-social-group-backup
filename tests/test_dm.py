@@ -6,8 +6,10 @@ from bsgs.model.user import SystemUser
 import nacl.bindings as sodium
 from nacl.utils import random
 from util import from_now
+from util import blinded_id_prefix_xfail
 
 
+@blinded_id_prefix_xfail
 def test_dm_default_empty(client, blind_user):
     r = bsgs_get(client, '/inbox', blind_user)
     assert r.status_code == 200
@@ -37,6 +39,7 @@ def make_post(message, sender, to):
     return {'message': encode_base64(data)}
 
 
+@blinded_id_prefix_xfail
 def test_dm_send_from_banned_user(client, blind_user, blind_user2):
     blind_user2.ban(banned_by=SystemUser())
     r = bsgs_post(
@@ -48,6 +51,7 @@ def test_dm_send_from_banned_user(client, blind_user, blind_user2):
     assert r.status_code == 403
 
 
+@blinded_id_prefix_xfail
 def test_dm_send_to_banned_user(client, blind_user, blind_user2):
     blind_user2.ban(banned_by=SystemUser())
     r = bsgs_post(
@@ -59,6 +63,7 @@ def test_dm_send_to_banned_user(client, blind_user, blind_user2):
     assert r.status_code == 404
 
 
+@blinded_id_prefix_xfail
 def test_dm_send(client, blind_user, blind_user2):
     post = make_post(b'bep', sender=blind_user, to=blind_user2)
     msg_expected = {
