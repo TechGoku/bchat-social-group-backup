@@ -1,4 +1,8 @@
 import json
+import os
+import sqlite3
+import subprocess
+import sys
 
 import flask
 import pytest
@@ -278,3 +282,48 @@ def test_migration_adds_tables(room, db):
     v = audit.verify()
     assert v['ok'] and v['entries'] == 1
 
+
+def run_cli(tmp_path, *args):
+    env = dict(os.environ, BSGS_CONFIG=str(tmp_path / 'bsgs.ini'))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env['PYTHONPATH'] = os.pathsep.join(filter(None, (root, env.get('PYTHONPATH'))))
+    return subprocess.run(
+        [sys.executable, '-mbsgs', *args], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+
+
+def test_cli_actions_are_audited_and_verifiable(tmp_path):
+    db_path = tmp_path / 'bsgs.db'
+    (tmp_path / 'bsgs.ini').write_text(
+        f"[db]\nurl = sqlite:///{db_path}\n[crypto]\nkey_file = {tmp_path / 'key'}\n"
+        f"[files]\nuploads_dir =\n"
+    )
+    assert run_cli(tmp_path, '--initialize').returncode == 0
+    r = run_cli(tmp_path, '--audit-verify')
+    assert r.returncode == 0 and 'Audit log intact: 0 entries' in r.stdout
+
+    sid = 'bd' + '12' * 32
+    assert run_cli(tmp_path, '--add-room', 'cli-room').returncode == 0
+    mods = ('--admin', '--add-moderators', sid)
+    assert run_cli(tmp_path, '--rooms', 'cli-room', *mods).returncode == 0
+    assert run_cli(tmp_path, '--rooms', '+', '--add-moderators', sid).returncode == 0
+
+    r = run_cli(tmp_path, '--audit-verify')
+    assert r.returncode == 0 and 'Audit log intact: 3 entries' in r.stdout
+
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute("SELECT source, action, room_token FROM admin_audit_log").fetchall()
+    assert rows == [
+        ('cli', 'room.create', 'cli-room'),
+        ('cli', 'room.moderator_add', 'cli-room'),
+        ('cli', 'global.moderator_add', None),
+    ]
+
+    # Tampering (which requires dropping the append-only trigger first) is detected:
+    conn.execute("DROP TRIGGER admin_audit_log_no_update")
+    conn.execute("UPDATE admin_audit_log SET action = 'room.nothing' WHERE id = 2")
+    conn.commit()
+    conn.close()
+    r = run_cli(tmp_path, '--audit-verify')
+    assert r.returncode == 6
+    assert 'entry 2 has been modified' in r.stderr

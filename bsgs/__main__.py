@@ -25,6 +25,9 @@ Examples:
      # List room info:
     python3 -mbsgs -L
 
+     # Verify the integrity of the moderation audit log:
+    python3 -mbsgs --audit-verify
+
 A bsgs.ini will be loaded from the current directory, if one exists.  You can override this by
 specifying a path to the config file to load in the BSGS_CONFIG environment variable.
 
@@ -114,6 +117,14 @@ actions.add_argument(
     "upgrades are needed, 5 if required upgrades were detected.",
 )
 
+actions.add_argument(
+    "--audit-verify",
+    action="store_true",
+    help="Verify the hash chain of the moderation audit log and print its head hash (record the "
+    "head hash somewhere off the server from time to time to anchor the log).  The exit code is 0 "
+    "if the log is intact, 6 if tampering or damage was detected.",
+)
+
 args = ap.parse_args()
 
 from . import config, crypto, db
@@ -152,12 +163,15 @@ Try --help for additional information.
     )
     sys.exit(1)
 
-from . import web
+from . import audit, web
 from .model.room import Room, get_rooms
 from .model.user import User, SystemUser, get_all_global_moderators
 from .model.exc import AlreadyExists, NoSuchRoom
 
 web.appdb = db.get_conn()
+
+# Actions performed from here are recorded in the audit log as coming from the command line:
+audit.SOURCE_OVERRIDE = 'cli'
 
 
 @atexit.register
@@ -361,6 +375,15 @@ elif args.list_global_mods:
         print(f"- {u.session_id} (moderator)")
     for u in hm:
         print(f"- {u.session_id} (hidden moderator)")
+
+elif args.audit_verify:
+    result = audit.verify()
+    if result['ok']:
+        print(f"Audit log intact: {result['entries']} entries; head hash: {result['head']}")
+    else:
+        print(f"Audit log verification FAILED: {result['error']}", file=sys.stderr)
+        print(f"{result['entries']} entries verified before the problem.", file=sys.stderr)
+        sys.exit(6)
 
 else:
     print("Error: no action given", file=sys.stderr)
