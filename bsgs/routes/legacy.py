@@ -1,12 +1,13 @@
 from flask import abort, request, jsonify, g, Blueprint
 from werkzeug.exceptions import HTTPException
 from ..web import app
-from .. import crypto, config, db, http, utils
+from .. import crypto, config, db, http, legacy_token, utils
 from ..omq import send_mule
 from ..utils import jsonify_with_base64
 from ..model.room import Room, get_accessible_rooms, get_deletions_deprecated
 from ..model.user import User
-from ..model.exc import NoSuchRoom
+from ..model.exc import NoSuchRoom, NoSuchUser
+import nacl.exceptions
 
 # Legacy endpoints, to eventually be deleted.  These are invoked automatically if the client invokes
 # an endpoint (via onion request) that doesn't start with a `/` -- we prepend `/legacy/` and submit
@@ -15,17 +16,19 @@ from ..model.exc import NoSuchRoom
 legacy = Blueprint('legacy', __name__, url_prefix='/legacy')
 
 
-def get_pubkey_from_token(token):
+def get_pubkey_from_token(token, room=None):
+    """
+    Returns the Bchat id a legacy auth token was issued to, or None if no token was given.  Aborts
+    with 401 if the token is malformed, forged, revoked, or was issued for a different room.  `room`
+    is the Room (or room token) the request is for; see bsgs.legacy_token.
+    """
     if not token:
         return
     try:
-        rawtoken = utils.decode_hex_or_b64(token, utils.LEGACY_TOKEN_SIZE)
-        crypto.server_verify(rawtoken)
-    except Exception as ex:
-        app.logger.error("failed to decode/verify token: {}".format(ex))
+        return legacy_token.verify_token(token, room)
+    except (ValueError, nacl.exceptions.BadSignatureError) as ex:
+        app.logger.warning("failed to decode/verify legacy auth token: {}".format(ex))
         abort(http.UNAUTHORIZED)
-    else:
-        return rawtoken[utils.SIGNATURE_SIZE :].hex()
 
 
 def legacy_check_user_room(
@@ -64,7 +67,10 @@ def legacy_check_user_room(
         if 'user' in g and g.user:
             pubkey = g.user.session_id
         else:
-            pubkey = get_pubkey_from_token(request.headers.get("Authorization"))
+            pubkey = get_pubkey_from_token(
+                request.headers.get("Authorization"),
+                room if room is not None else room_token or request.headers.get("Room"),
+            )
     if not pubkey or len(pubkey) != (utils.SESSION_ID_SIZE * 2) or not pubkey.startswith('bd'):
         app.logger.warning("cannot get pubkey for checking room permissions")
         abort(http.BAD_REQUEST)
@@ -146,6 +152,17 @@ def legacy_claim_auth():
     return jsonify({'status_code': http.OK})
 
 
+@legacy.delete("/auth_token")
+def legacy_delete_auth_token():
+    """
+    Revokes the caller's legacy auth token(s) for the room given in the Room header (clients call
+    this when leaving a room).  Tokens for other rooms are unaffected.
+    """
+    user, room = legacy_check_user_room(no_perms=True, update_activity=False)
+    legacy_token.revoke(user, room)
+    return jsonify({'status_code': http.OK})
+
+
 @legacy.get("/auth_token_challenge")
 def legacy_auth_token_challenge():
     """
@@ -153,10 +170,36 @@ def legacy_auth_token_challenge():
     authenticate.
     """
 
-    user, room = legacy_check_user_room(request.args.get("public_key", ""), read=False)
+    # This endpoint is unauthenticated (anyone can ask for a challenge for any key; only the key's
+    # owner can decrypt it), so it must not create user rows or record activity for the key: that
+    # happens on the client's first authenticated request.  Validation and ban checks are otherwise
+    # the same as legacy_check_user_room(public_key, read=False).
+    pubkey = request.args.get("public_key", "")
+    try:
+        if len(pubkey) != utils.SESSION_ID_SIZE * 2 or not pubkey.startswith('bd'):
+            raise ValueError("wrong length or prefix")
+        pk = bytes.fromhex(pubkey[2:])
+    except ValueError:
+        app.logger.warning("auth_token_challenge: invalid public_key")
+        abort(http.BAD_REQUEST)
 
-    token = utils.make_legacy_token(user.session_id)
-    pk = utils.decode_hex_or_b64(user.session_id[2:], 32)
+    room_token = request.headers.get("Room")
+    if not room_token:
+        abort(http.BAD_REQUEST)
+    try:
+        room = Room(token=room_token)
+    except NoSuchRoom:
+        abort(http.NOT_FOUND)
+
+    try:
+        user = User(session_id=pubkey, autovivify=False)
+    except NoSuchUser:
+        user = None  # Unknown keys can't be banned; the row gets created once they authenticate.
+
+    if not room.check_permission(user, read=False):
+        abort(http.FORBIDDEN)
+
+    token = legacy_token.make_token(pubkey, room)
     return jsonify_with_base64(
         {
             'status_code': http.OK,
@@ -241,7 +284,9 @@ def handle_comapct_poll():
 
 def handle_one_compact_poll(req):
     user, room = legacy_check_user_room(
-        get_pubkey_from_token(req.get('auth_token')) or '', req.get('room_id', ''), read=True
+        get_pubkey_from_token(req.get('auth_token'), req.get('room_id', '')) or '',
+        req.get('room_id', ''),
+        read=True,
     )
 
     after = req.get('from_message_server_id', None)

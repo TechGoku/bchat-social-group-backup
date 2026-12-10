@@ -2,6 +2,8 @@
 
 import contextlib
 
+import pytest
+
 from bsgs import config
 from bsgs.web import app
 
@@ -117,3 +119,183 @@ def test_compact_poll_room_limit(client, room):
         assert len(r.json['results']) == 3
     with config_override(COMPACT_POLL_MAX_ROOMS=2):
         assert client.post("/legacy/compact_poll", json=polls).status_code == 400
+
+
+# --- legacy auth tokens ----------------------------------------------------------------------
+
+import hmac  # noqa: E402
+
+import nacl.bindings  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
+from nacl.signing import SigningKey  # noqa: E402
+
+from bsgs import crypto, legacy_token, utils  # noqa: E402
+from bsgs.db import query  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def fresh_token_cache():
+    legacy_token.clear_cache()
+    yield
+    legacy_token.clear_cache()
+
+
+def solve_challenge(client, room, ed_key):
+    """Fetches and decrypts a legacy auth token challenge the way a legacy client does."""
+    x_priv = ed_key.to_curve25519_private_key()
+    sid = 'bd' + x_priv.public_key.encode().hex()
+    r = client.get(f"/legacy/auth_token_challenge?public_key={sid}", headers={"Room": room.token})
+    assert r.status_code == 200
+    ch = r.json['challenge']
+    ct = utils.decode_base64(ch['ciphertext'])
+    shared = nacl.bindings.crypto_scalarmult(
+        x_priv.encode(), utils.decode_base64(ch['ephemeral_public_key'])
+    )
+    key = hmac.digest(b'BELDEX', shared, 'SHA256')
+    return AESGCM(key).decrypt(ct[:12], ct[12:], None).hex()
+
+
+def legacy_get(client, path, room, token):
+    return client.get(path, headers={"Room": room.token, "Authorization": token})
+
+
+def user_count():
+    return query("SELECT COUNT(*) FROM users").first()[0]
+
+
+def test_legacy_token_unchanged_by_default(client, room, room2, user):
+    token = solve_challenge(client, room, user.ed_key)
+    # With no revocations the issued token is byte-for-byte the original format...
+    assert bytes.fromhex(token) == utils.make_legacy_token(user.session_id)
+    # ...and, like before, works in every room:
+    assert legacy_get(client, "/legacy/member_count", room, token).status_code == 200
+    assert legacy_get(client, "/legacy/member_count", room2, token).status_code == 200
+
+
+def test_challenge_does_not_create_users(client, room):
+    before = user_count()
+    key = SigningKey.generate()
+    token = solve_challenge(client, room, key)
+    assert user_count() == before
+
+    # The row is created on the first authenticated request, as before:
+    assert legacy_get(client, "/legacy/member_count", room, token).status_code == 200
+    assert user_count() == before + 1
+
+
+def test_challenge_validation(client, room):
+    for bad in ("", "bd00", "05" + "00" * 32, "bd" + "zz" * 32):
+        r = client.get(f"/legacy/auth_token_challenge?public_key={bad}", headers={"Room": room.token})
+        assert r.status_code == 400, bad
+    good = 'bd' + SigningKey.generate().to_curve25519_private_key().public_key.encode().hex()
+    r = client.get(f"/legacy/auth_token_challenge?public_key={good}")
+    assert r.status_code == 400
+    r = client.get(f"/legacy/auth_token_challenge?public_key={good}", headers={"Room": "nope"})
+    assert r.status_code == 404
+
+
+def test_challenge_banned(client, room, user, mod, banned_user):
+    # Globally banned:
+    sid = banned_user.session_id
+    r = client.get(f"/legacy/auth_token_challenge?public_key={sid}", headers={"Room": room.token})
+    assert r.status_code == 403
+
+    # Banned from this room only:
+    room.ban_user(to_ban=user, mod=mod)
+    sid = user.session_id
+    r = client.get(f"/legacy/auth_token_challenge?public_key={sid}", headers={"Room": room.token})
+    assert r.status_code == 403
+
+
+def test_delete_auth_token_revokes_room_only(client, room, room2, user):
+    token = solve_challenge(client, room, user.ed_key)
+    assert legacy_get(client, "/legacy/member_count", room, token).status_code == 200
+
+    r = client.delete("/legacy/auth_token", headers={"Room": room.token, "Authorization": token})
+    assert r.status_code == 200
+    assert r.json == {"status_code": 200}
+
+    # Revoked for this room (both via headers and compact_poll) but not for other rooms:
+    assert legacy_get(client, "/legacy/member_count", room, token).status_code == 401
+    r = client.post(
+        "/legacy/compact_poll",
+        json={'requests': [{'room_id': room.token, 'auth_token': token}]},
+    )
+    assert r.json['results'][0]['status_code'] == 401
+    assert legacy_get(client, "/legacy/member_count", room2, token).status_code == 200
+
+    # A new challenge gives a new, room-bound token that works again:
+    token2 = solve_challenge(client, room, user.ed_key)
+    assert token2 != token
+    assert legacy_get(client, "/legacy/member_count", room, token2).status_code == 200
+    assert legacy_get(client, "/legacy/member_count", room2, token2).status_code == 401
+
+    # Revoking an already revoked token fails authentication (the client just drops it):
+    r = client.delete("/legacy/auth_token", headers={"Room": room.token, "Authorization": token})
+    assert r.status_code == 401
+
+
+def test_server_epoch_revokes_everything(client, room, room2, user):
+    token = solve_challenge(client, room, user.ed_key)
+    with config_override(LEGACY_TOKEN_EPOCH=1):
+        legacy_token.clear_cache()
+        assert legacy_get(client, "/legacy/member_count", room, token).status_code == 401
+        assert legacy_get(client, "/legacy/member_count", room2, token).status_code == 401
+        token2 = solve_challenge(client, room, user.ed_key)
+        assert legacy_get(client, "/legacy/member_count", room, token2).status_code == 200
+    legacy_token.clear_cache()
+    # Going back to epoch 0 makes the original token valid again (and the epoch-1 one invalid):
+    assert legacy_get(client, "/legacy/member_count", room, token).status_code == 200
+    assert legacy_get(client, "/legacy/member_count", room, token2).status_code == 401
+
+
+def test_token_verification_cache(client, room, user, monkeypatch):
+    token = solve_challenge(client, room, user.ed_key)
+    calls = []
+    real_verify = crypto.server_verify
+
+    def counting_verify(*args, **kwargs):
+        calls.append(1)
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(crypto, "server_verify", counting_verify)
+
+    polls = {'requests': [{'room_id': room.token, 'auth_token': token}] * 5}
+    r = client.post("/legacy/compact_poll", json=polls)
+    assert [x['status_code'] for x in r.json['results']] == [200] * 5
+    assert len(calls) == 1
+
+    # Expired entries are re-verified:
+    monkeypatch.setattr(legacy_token, "TOKEN_CACHE_TTL", 0)
+    legacy_token.clear_cache()
+    client.post("/legacy/compact_poll", json=polls)
+    assert len(calls) == 6
+
+
+def test_token_cache_is_room_specific(client, room, room2, user):
+    token = solve_challenge(client, room, user.ed_key)
+    legacy_get(client, "/legacy/member_count", room, token)  # cached for `room`
+    client.delete("/legacy/auth_token", headers={"Room": room2.token, "Authorization": token})
+    # Revoking room2 must not have been satisfied from room's cache entry, nor affect room:
+    assert legacy_get(client, "/legacy/member_count", room2, token).status_code == 401
+    assert legacy_get(client, "/legacy/member_count", room, token).status_code == 200
+
+
+def test_token_epoch_migration(db):
+    from bsgs import db as bdb
+    from bsgs.migrations import token_epoch
+    from bsgs.migrations.exc import DatabaseUpgradeRequired
+    from bsgs.web import appdb
+
+    query("DROP TABLE legacy_token_epochs")
+    bdb.metadata.clear()
+    bdb.metadata.reflect(bind=bdb.engine, views=True)
+
+    with pytest.raises(DatabaseUpgradeRequired):
+        token_epoch.migrate(appdb, check_only=True)
+    assert token_epoch.migrate(appdb, check_only=False)
+
+    bdb.metadata.clear()
+    bdb.metadata.reflect(bind=bdb.engine, views=True)
+    assert 'legacy_token_epochs' in bdb.metadata.tables
+    assert not token_epoch.migrate(appdb, check_only=False)
