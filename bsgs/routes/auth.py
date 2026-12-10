@@ -2,6 +2,7 @@ from ..web import app
 from ..db import query
 from .. import config, crypto, http, utils
 from ..model.user import User
+from ..model.exc import NoSuchUser
 from ..hashing import blake2b
 
 from flask import request, abort, Response, g
@@ -291,16 +292,17 @@ def handle_http_auth():
             http.TOO_EARLY, "Invalid authentication: X-BSGS-Timestamp is too far from current time"
         )
 
-    user = User(session_id=session_id, autovivify=True, touch=False)
-    if user.banned:
+    # Don't create anything in the database (user row, nonce record) for a request until its
+    # signature has been verified: anyone can send syntactically valid X-BSGS-* headers for any
+    # public key, so doing so earlier would let unauthenticated requests grow the database.
+    try:
+        user = User(session_id=session_id, autovivify=False, touch=False)
+    except NoSuchUser:
+        user = None
+    if user is not None and user.banned:
         # If the user is banned don't even bother verifying the signature because we want to reject
         # the request whether or not the signature validation passes.
         abort_with_reason(http.FORBIDDEN, 'Banned', warn=False)
-
-    try:
-        query('INSERT INTO user_request_nonces ("user", nonce) VALUES (:u, :n)', u=user.id, n=nonce)
-    except sqlalchemy.exc.IntegrityError:
-        abort_with_reason(http.TOO_EARLY, "Invalid authentication: X-BSGS-Nonce cannot be reused")
 
     # Signature validation
 
@@ -330,6 +332,18 @@ def handle_http_auth():
         abort_with_reason(
             http.UNAUTHORIZED, "Invalid authentication: X-BSGS-Signature verification failed"
         )
+
+    if user is None:
+        # First valid request from this key.  (This can also import a pre-blinding user, and with
+        # it a ban, so check again.)
+        user = User(session_id=session_id, autovivify=True, touch=False)
+        if user.banned:
+            abort_with_reason(http.FORBIDDEN, 'Banned', warn=False)
+
+    try:
+        query('INSERT INTO user_request_nonces ("user", nonce) VALUES (:u, :n)', u=user.id, n=nonce)
+    except sqlalchemy.exc.IntegrityError:
+        abort_with_reason(http.TOO_EARLY, "Invalid authentication: X-BSGS-Nonce cannot be reused")
 
     user.touch()
     g.user = user

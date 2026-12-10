@@ -141,3 +141,53 @@ def test_auth_window_configurable(client, user):
         assert r.data == b'Invalid authentication: X-BSGS-Timestamp is too far from current time'
         assert get_with_offset(client, user, -310).status_code == 425
         assert get_with_offset(client, user, 3600).status_code == 425
+
+
+# --- unauthenticated requests must not write to the database ---------------------------------
+
+
+def row_counts():
+    from bsgs.db import query
+
+    return tuple(
+        query(f"SELECT COUNT(*) FROM {t}").first()[0] for t in ('users', 'user_request_nonces')
+    )
+
+
+def corrupt(sig_b64):
+    """Changes the first character of a base64 signature so that it no longer verifies."""
+    return ('B' if sig_b64[0] == 'A' else 'A') + sig_b64[1:]
+
+
+def test_bad_signature_creates_nothing(client, room):
+    from nacl.signing import SigningKey
+
+    from auth import x_bsgs_raw
+    from bsgs import crypto
+
+    before = row_counts()
+    for _ in range(3):
+        key = SigningKey.generate()  # never seen by the server
+        headers = x_bsgs_raw(key, crypto.server_pubkey, 'GET', '/capabilities')[0]
+        headers['X-BSGS-Signature'] = corrupt(headers['X-BSGS-Signature'])
+        r = client.get('/capabilities', headers=headers)
+        assert r.status_code == 401
+    assert row_counts() == before
+
+    # A valid signature from a new key does create the user (and records the nonce) as before:
+    key = SigningKey.generate()
+    headers, nonce, ts, sig = x_bsgs_raw(key, crypto.server_pubkey, 'GET', '/capabilities')
+    assert client.get('/capabilities', headers=headers).status_code == 200
+    assert row_counts() == (before[0] + 1, before[1] + 1)
+
+    # ...and replaying the same request is refused:
+    assert client.get('/capabilities', headers=headers).status_code == 425
+
+
+def test_banned_user_rejected_before_signature_check(client, room, banned_user):
+    from auth import x_bsgs_for
+
+    headers = x_bsgs_for(banned_user, 'GET', '/capabilities')
+    assert client.get('/capabilities', headers=headers).status_code == 403
+    headers['X-BSGS-Signature'] = corrupt(headers['X-BSGS-Signature'])
+    assert client.get('/capabilities', headers=headers).status_code == 403
