@@ -1,4 +1,5 @@
 from .. import config, crypto, db, utils
+from .. import audit
 from ..db import query
 from ..omq import send_mule
 from ..web import app
@@ -150,7 +151,9 @@ class Room:
             )
         except sqlalchemy.exc.IntegrityError:
             raise AlreadyExists(f"Room with token '{token}' already exists", Room, token)
-        return Room(id=room_id)
+        room = Room(id=room_id)
+        audit.record('room.create', room=room, name=name, description=description)
+        return room
 
     def delete(self):
         """
@@ -166,6 +169,7 @@ class Room:
         result = query("DELETE FROM rooms WHERE token = :t", t=self.token)
         if result.rowcount != 1:
             raise NoSuchRoom(self.token)
+        audit.record('room.delete', room=self)
 
     @property
     def info(self):
@@ -222,6 +226,7 @@ class Room:
             with db.transaction():
                 query("UPDATE rooms SET name = :n WHERE id = :r", r=self.id, n=name)
                 self._refresh()
+            audit.record('room.name', room=self, name=name)
 
     @property
     def description(self):
@@ -235,6 +240,7 @@ class Room:
             with db.transaction():
                 query("UPDATE rooms SET description = :d WHERE id = :r", r=self.id, d=desc)
                 self._refresh()
+            audit.record('room.description', room=self, description=desc)
 
     @property
     def image_id(self):
@@ -286,6 +292,7 @@ class Room:
             self._fetch_image_id, self._image = None, file
 
             self._refresh()
+        audit.record('room.image', room=self, file=file.id)
 
     @property
     def pinned_messages(self):
@@ -346,6 +353,7 @@ class Room:
             with db.transaction():
                 query("UPDATE rooms SET read = :read WHERE id = :r", r=self.id, read=read)
                 self._refresh(perms=True)
+            audit.record('room.default_read', room=self, value=read)
 
     @default_accessible.setter
     def default_accessible(self, accessible: bool):
@@ -359,6 +367,7 @@ class Room:
                     accessible=accessible,
                 )
                 self._refresh(perms=True)
+            audit.record('room.default_accessible', room=self, value=accessible)
 
     @default_write.setter
     def default_write(self, write: bool):
@@ -368,6 +377,7 @@ class Room:
             with db.transaction():
                 query("UPDATE rooms SET write = :write WHERE id = :r", r=self.id, write=write)
                 self._refresh(perms=True)
+            audit.record('room.default_write', room=self, value=write)
 
     @default_upload.setter
     def default_upload(self, upload: bool):
@@ -377,6 +387,7 @@ class Room:
             with db.transaction():
                 query("UPDATE rooms SET upload = :upload WHERE id = :r", r=self.id, upload=upload)
                 self._refresh(perms=True)
+            audit.record('room.default_upload', room=self, value=upload)
 
     def active_users_last(self, cutoff: float):
         """
@@ -906,6 +917,7 @@ class Room:
                     deleted += ids
                 i += 50
 
+        audit.record('message.delete', room=self, actor=deleter, ids=deleted, moderation_only=True)
         return deleted
 
     def delete_all_posts(self, poster: User, *, deleter: User):
@@ -971,6 +983,9 @@ class Room:
             f"Delete all posts by {poster} from {self}: {len(deleted)} posts, {files_removed} files"
         )
 
+        audit.record(
+            'message.delete_all', room=self, actor=deleter, target=poster, posts=len(deleted)
+        )
         return len(deleted), files_removed
 
     def attachments_size(self):
@@ -1081,6 +1096,9 @@ class Room:
                 app.logger.info(
                     f"{added_by} set {u} as {'admin' if admin else 'moderator'} of {self}"
                 )
+        audit.record(
+            'room.moderator_add', room=self, actor=added_by, target=u, admin=admin, visible=visible
+        )
 
     def remove_moderator(self, user: User, *, removed_by: User, remove_admin_only: bool = False):
         """
@@ -1108,6 +1126,13 @@ class Room:
             del self._perm_cache[user.id]
 
         app.logger.info(f"{removed_by} removed {user} as mod/admin of {self}")
+        audit.record(
+            'room.moderator_remove',
+            room=self,
+            actor=removed_by,
+            target=user,
+            admin_only=remove_admin_only,
+        )
 
     def ban_user(self, to_ban: User, *, mod: User, timeout: Optional[float] = None):
         """
@@ -1176,6 +1201,7 @@ class Room:
                     f"Banned {to_ban} from {self} {f'for {timeout}s ' if timeout else ''}"
                     f"(banned by {mod})"
                 )
+        audit.record('room.ban', room=self, actor=mod, target=to_ban, timeout=timeout)
 
     def unban_user(self, to_unban: User, *, mod: User):
         """
@@ -1204,6 +1230,7 @@ class Room:
             if to_unban.id in self._perm_cache:
                 del self._perm_cache[to_unban.id]
 
+            audit.record('room.unban', room=self, actor=mod, target=to_unban)
             return True
 
         app.logger.debug(f"{mod} unbanned {to_unban} from {self} (but user was already unbanned)")
@@ -1279,6 +1306,7 @@ class Room:
                     del self._perm_cache[user.id]
 
                 app.logger.debug(f"{mod} applied {self} permission(s) {perms} to {user}")
+        audit.record('room.permissions', room=self, actor=mod, target=user, **perms)
 
     def clear_future_permissions(
         self,
@@ -1335,6 +1363,15 @@ class Room:
                         r=self.id,
                         u=u.id,
                     )
+        audit.record(
+            'room.future_clear',
+            room=self,
+            actor=mod,
+            target=u,
+            read=read,
+            write=write,
+            upload=upload,
+        )
 
     def add_future_permission(
         self,
@@ -1371,6 +1408,16 @@ class Room:
                     write=write,
                     upload=upload,
                 )
+        audit.record(
+            'room.future_add',
+            room=self,
+            actor=mod,
+            target=u,
+            at=at,
+            read=read,
+            write=write,
+            upload=upload,
+        )
 
     def get_file(self, file_id: int):
         """Retrieves a file uploaded to this room by id.  Returns None if not found."""
@@ -1518,6 +1565,7 @@ class Room:
                 now=time.time(),
             )
         self._pinned = None
+        audit.record('message.pin', room=self, actor=admin, id=msg_id)
 
     def unpin_all(self, admin: User):
         """
@@ -1548,6 +1596,7 @@ class Room:
 
         if count != 0:
             self._pinned = None
+        audit.record('message.unpin_all', room=self, actor=admin, count=count)
         return count
 
     def unpin(self, msg_id: int, admin: User):
@@ -1577,6 +1626,7 @@ class Room:
 
         if count != 0:
             self._pinned = None
+        audit.record('message.unpin', room=self, actor=admin, id=msg_id, count=count)
         return count
 
     @property
