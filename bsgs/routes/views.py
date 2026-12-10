@@ -1,4 +1,4 @@
-from flask import abort, render_template, Response, Blueprint
+from flask import abort, render_template, Response, Blueprint, request
 
 from .. import config, crypto, http
 from ..model.room import get_accessible_rooms
@@ -13,6 +13,38 @@ from PIL.Image import NEAREST
 
 
 views = Blueprint('views', __name__)
+
+# Security headers for the web viewer: the HTML pages, the invite QR code and the static files that
+# Flask serves.  They are deliberately *not* added to API/onion responses, which clients consume
+# directly and which are never rendered by a browser.
+#
+# The page uses only same-origin scripts and styles (no inline script or style).  'unsafe-eval' is
+# required by the bundled protobuf.js, which generates its (de)serializers with `new Function`; the
+# favicon is an external image.
+VIEWER_HEADERS = {
+    'Content-Security-Policy': "; ".join(
+        (
+            "default-src 'self'",
+            "script-src 'self' 'unsafe-eval'",
+            "img-src 'self' https://avatars.githubusercontent.com",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors 'none'",
+        )
+    ),
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+}
+
+
+@views.after_app_request
+def add_viewer_security_headers(response):
+    # (request.endpoint is also set for the error responses of these routes, e.g. 403/404.)
+    if request.endpoint == 'static' or (request.blueprint == views.name):
+        for name, value in VIEWER_HEADERS.items():
+            response.headers.setdefault(name, value)
+    return response
 
 
 @views.get("/")

@@ -121,3 +121,95 @@ def test_persist_privkey_does_not_clobber(tmp_path, monkeypatch):
     assert path.read_bytes() == crypto._privkey.encode()
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert not crypto.ephemeral_privkey
+
+
+# --- web viewer headers -----------------------------------------------------------------------
+
+import re  # noqa: E402
+
+from util import config_override  # noqa: E402
+
+VIEWER_HEADER_NAMES = ('Content-Security-Policy', 'X-Content-Type-Options', 'Referrer-Policy')
+
+
+def check_viewer_headers(r):
+    csp = r.headers['Content-Security-Policy']
+    directives = {d.split()[0]: d.split()[1:] for d in csp.split('; ')}
+    assert directives['default-src'] == ["'self'"]
+    assert directives['object-src'] == ["'none'"]
+    assert directives['frame-ancestors'] == ["'none'"]
+    # The whole point of moving the inline script out of the page:
+    assert "'unsafe-inline'" not in csp
+    assert r.headers['X-Content-Type-Options'] == 'nosniff'
+    assert r.headers['Referrer-Policy'] == 'no-referrer'
+
+
+def test_viewer_pages_have_security_headers(client, room):
+    for url in ('/', '/r/test-room/', '/r/test-room/invite.png'):
+        r = client.get(url)
+        assert r.status_code == 200, url
+        check_viewer_headers(r)
+
+
+def test_viewer_static_and_errors_have_security_headers(client, room):
+    for url in ('/static/view_room.js', '/static/view_room.css', '/static/protobuf.min.js'):
+        r = client.get(url)
+        assert r.status_code == 200, url
+        check_viewer_headers(r)
+
+    check_viewer_headers(client.get('/static/nonexistent.js'))
+
+    # A room that isn't publicly readable: the 403 page has them too
+    room.default_read = False
+    r = client.get('/r/test-room/')
+    assert r.status_code == 403
+    check_viewer_headers(r)
+
+
+def test_api_responses_have_no_viewer_headers(client, room, user):
+    from request import bsgs_get
+
+    responses = [
+        client.get('/capabilities'),
+        client.get('/rooms'),
+        client.get('/room/test-room'),
+        client.get('/legacy/rooms'),
+        client.get('/legacy/rooms/test-room'),
+        client.get('/nonexistent'),
+        client.post('/batch', json=[]),
+        bsgs_get(client, '/room/test-room', user),
+    ]
+    for r in responses:
+        for h in VIEWER_HEADER_NAMES:
+            assert h not in r.headers, (r.request.path, h)
+
+
+def test_viewer_page_has_no_inline_script_or_style(client, room):
+    html = client.get('/r/test-room/').get_data(as_text=True)
+    scripts = re.findall(r'<script\b[^>]*>(.*?)</script>', html, re.S)
+    assert scripts  # protobuf + viewer
+    assert all(s.strip() == '' for s in scripts), "inline script content"
+    assert all('src="/static/' in t for t in re.findall(r'<script\b[^>]*>', html))
+    assert not re.search(r'<style\b', html)
+    assert not re.search(r'\sstyle\s*=', html)
+    assert not re.search(r'\son\w+\s*=', html)  # inline event handlers
+
+    # The data the inline script used to set is now in data-* attributes:
+    assert 'data-room="test-room"' in html
+    assert 'data-poll-url="/room/test-room/messages/recent"' in html
+
+    js = open(os.path.join(os.path.dirname(__file__), '..', 'bsgs', 'static', 'view_room.js')).read()
+    assert 'dataset.pollUrl' in js and 'dataset.room' in js
+    assert 'window.poll_room_url' not in js and 'window.view_room' not in js
+
+
+def test_viewer_data_attributes_are_escaped(client):
+    # (Room tokens are restricted to [\w-], but make sure the attribute values are escaped anyway.)
+    from types import SimpleNamespace
+
+    import flask
+
+    room = SimpleNamespace(token='"><i onmouseover=x>', url='http://x')
+    with app.test_request_context():
+        html = flask.render_template("view_room.html", room=room, show_recent=True)
+    assert '<i ' not in html and '&lt;i' in html
