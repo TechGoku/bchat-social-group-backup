@@ -66,8 +66,8 @@ class Api:
     v4 onion request, and returns a Reply either way.
     """
 
-    def __init__(self, client, user, transport):
-        self.client, self.user, self.transport = client, user, transport
+    def __init__(self, client, user, transport, enc_type='xchacha20'):
+        self.client, self.user, self.transport, self.enc_type = client, user, transport, enc_type
 
     def call(self, method, path, json_body=None, body=None, headers=None):
         ctype = None
@@ -88,10 +88,10 @@ class Api:
             return Reply(r.status_code, {k.lower(): v for k, v in r.headers}, r.data)
 
         req = {'method': method, 'endpoint': path, 'headers': h}
-        payload = build_payload(req, body, v=4, enc_type='xchacha20')
+        payload = build_payload(req, body, v=4, enc_type=self.enc_type)
         r = self.client.post('/beldex/v4/lsrpc', data=payload)
         assert r.status_code == 200
-        info, data = decrypt_reply(r.data, v=4, enc_type='xchacha20')
+        info, data = decrypt_reply(r.data, v=4, enc_type=self.enc_type)
         return Reply(info['code'], info['headers'], data or b'')
 
     def get(self, path, **kw):
@@ -1419,3 +1419,120 @@ def test_sample_config_documents_cors_origins(tmp_path, monkeypatch):
     with config_override(ADMIN_CORS_ORIGINS=()):
         load_ini(tmp_path, monkeypatch, '\n'.join(lines))
         assert config.ADMIN_CORS_ORIGINS == ('https://admin.example.net', 'http://localhost:8080')
+
+
+# --- End to end -----------------------------------------------------------------------------------
+
+
+def test_group_administration_workflow(api, gadmin, db):
+    """What the administration app does, start to finish, with nothing but BChat keys."""
+    owner = api(gadmin)
+    helper_user = SeedUser(bytes(range(32)))  # the documented example key
+    helper = api(helper_user)
+
+    # The global admin creates a group and gives it a look
+    r = owner.post('/rooms', {'token': 'dev-chat', 'name': 'Dev chat', 'description': 'Dev talk'})
+    assert r.status == 201
+    image = owner.post('/room/dev-chat/file', body=b'\x89PNG...').json['id']
+    assert owner.put('/room/dev-chat', {'image': image, 'default_write': False}).status == 200
+
+    # ... and appoints a group admin by their BChat ID.  They can't do anything yet:
+    assert helper.get('/room/dev-chat').json.get('admin') is None
+    assert helper.put('/room/dev-chat', {'name': 'Mine now'}).status == 403
+    r = owner.post(f'/user/{helper_user.session_id}/moderator', {'rooms': ['dev-chat'], 'admin': 1})
+    assert r.status == 200
+
+    # The group admin runs the group
+    info = helper.get('/room/dev-chat').json
+    assert info['admin'] and info['image_id'] == image and info['default_write'] is False
+    assert helper.put('/room/dev-chat', {'name': 'Dev chat!', 'default_write': True}).status == 200
+    victim = seed_user(60)
+    assert api(victim).get('/room/dev-chat').json['write'] is True
+    r = helper.post(f'/user/{victim.session_id}/ban', {'rooms': ['dev-chat'], 'timeout': 3600})
+    assert r.status == 200
+    bans = helper.get('/room/dev-chat/bans').json
+    assert [b['session_id'] for b in bans] == [victim.session_id]
+    assert api(victim).get('/room/dev-chat/messages/recent').status == 403
+    stats = helper.get('/room/dev-chat/stats').json
+    assert stats['attachments'] == {'count': 1, 'size': 7}
+    assert helper.get('/room/dev-chat/filtered').json == []
+    assert helper.get('/moderators').status == 403
+    assert helper.post('/rooms', {'token': 'mine', 'name': 'x'}).status == 403
+
+    # Their audit log shows what they did, and none of the owner's server-wide business
+    log = helper.get('/audit?room=dev-chat').json
+    assert [(e['action'], e['actor']) for e in log[:2]] == [
+        ('room.ban', helper_user.session_id),
+        ('room.default_write', helper_user.session_id),
+    ]
+    assert {e['room'] for e in log} == {'dev-chat'}
+    assert helper.get('/audit').status == 400
+
+    # The owner sees everything, and finally removes the group
+    assert owner.get('/audit').json[0]['action'] == 'room.ban'
+    assert owner.delete('/room/dev-chat').status == 200
+    assert helper.get('/room/dev-chat').status == 404
+    assert owner.get('/audit').json[0]['action'] == 'room.delete'
+
+
+@pytest.mark.parametrize('enc_type', ['xchacha20', 'aes-gcm'])
+def test_onion_v4_update_room(client, radmin, rmod, room, user, enc_type):
+    def onion(who):
+        return Api(client, who, 'onion', enc_type)
+
+    r = onion(radmin).put('/room/test-room', {'name': 'Via onion', 'default_upload': False})
+    assert r.status == 200 and r.json == {}
+    assert r.headers == {'content-type': 'application/json'}
+    info = onion(radmin).get('/room/test-room').json
+    assert info['name'] == 'Via onion' and info['default_upload'] is False
+    # the same room, read over plain HTTP
+    assert Api(client, radmin, 'direct').get('/room/test-room').json == info
+
+    e = last_audit('room.name')
+    assert (e['actor_session_id'], e['source']) == (radmin.session_id, 'app')
+
+    # permissions are those of the key that signed inside the onion request
+    assert onion(rmod).put('/room/test-room', {'name': 'x'}).status == 403
+    assert onion(user).put('/room/test-room', {'name': 'x'}).status == 403
+    assert onion(None).put('/room/test-room', {'name': 'x'}).status == 401
+    assert onion(radmin).put('/room/test-room', {}).status == 400
+    assert onion(radmin).get('/room/test-room').json['name'] == 'Via onion'
+
+
+@pytest.mark.parametrize('enc_type', ['xchacha20', 'aes-gcm'])
+def test_onion_v4_ban(client, radmin, rmod, room, user, user2, enc_type):
+    def onion(who):
+        return Api(client, who, 'onion', enc_type)
+
+    r = onion(rmod).post(f'/user/{user.session_id}/ban', {'rooms': ['test-room'], 'timeout': 90})
+    assert r.status == 200 and r.json == {}
+    assert onion(user).get('/room/test-room/messages/recent').status == 403
+    bans = onion(rmod).get('/room/test-room/bans').json
+    assert [b['session_id'] for b in bans] == [user.session_id]
+    assert bans[0]['expires'] == pytest.approx(time.time() + 90, abs=30)
+
+    e = last_audit('room.ban')
+    assert (e['actor_session_id'], e['target_session_id'], e['source']) == (
+        rmod.session_id,
+        user.session_id,
+        'app',
+    )
+
+    r = onion(user).post(f'/user/{user2.session_id}/ban', {'rooms': ['test-room']})
+    assert r.status == 403
+    r = onion(rmod).post(f'/user/{user.session_id}/unban', {'rooms': ['test-room']})
+    assert r.status == 200
+    assert onion(user).get('/room/test-room/messages/recent').status == 200
+    assert onion(rmod).get('/room/test-room/bans').json == []
+
+
+def test_onion_v4_wrong_key_is_refused(client, radmin, room):
+    # A request signed for a different path or body than the one in the onion request is refused
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'PUT', '/room/test-room', b'{"name":"A"}')
+    req = {'method': 'PUT', 'endpoint': '/room/test-room', 'headers': h}
+    req['headers']['Content-Type'] = 'application/json'
+    payload = build_payload(req, b'{"name":"B"}', v=4, enc_type='xchacha20')
+    r = client.post('/beldex/v4/lsrpc', data=payload)
+    info, _ = decrypt_reply(r.data, v=4, enc_type='xchacha20')
+    assert info['code'] == 401
+    assert room.name == 'Test room' and query("SELECT name FROM rooms").first()[0] == 'Test room'
