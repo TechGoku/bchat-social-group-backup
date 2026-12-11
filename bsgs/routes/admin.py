@@ -3,6 +3,7 @@ from ..db import query
 from ..model import room as mroom, user as muser, exc
 from ..web import app
 from . import auth
+from .converters import RoomTokenConverter
 from .rooms import BAD_DESCRIPTION_CHARS, BAD_NAME_CHARS, get_room_info
 
 from flask import abort, g, jsonify, request, Blueprint, Response
@@ -107,9 +108,25 @@ def create_room():
     return resp
 
 
-@admin.delete("/room/<Room:room>")
+class AnyRoomTokenConverter(RoomTokenConverter):
+    """
+    A room token, as for `<Room:room>`, but handed to the view as the plain token even if there is
+    no such room.  (With `<Room:room>`, a PUT or DELETE for a room that does not exist is answered
+    405 instead of 404, because werkzeug reports the methods of the other `/room/<Room:room>` rules.
+    The regex, and so the routing state, is the same as that of `Room`, so GET and PUT are as
+    before.)
+    """
+
+    def to_python(self, value):
+        return value
+
+
+app.url_map.converters['RoomToken'] = AnyRoomTokenConverter
+
+
+@admin.delete("/room/<RoomToken:token>")
 @auth.user_required
-def delete_room(room):
+def delete_room(token):
     """
     Permanently deletes a room, with all its messages, permissions and files.  Requires global admin
     permissions.  This cannot be undone.
@@ -124,7 +141,7 @@ def delete_room(room):
     - 404 Not Found — if the room does not exist.
     """
     require_global(admin=True)
-    room.delete()
+    mroom.Room(token=token).delete()  # (raises NoSuchRoom, i.e. 404, for an unknown token)
     return jsonify({})
 
 
@@ -306,8 +323,8 @@ def get_audit_log():
     - `room` — a room token.  Required for room admins.  For a global admin it also works for a room
       that has since been deleted.  (Entries are matched by room token, so a new room created with
       the token of a deleted room shows the old room's entries too.)
-    - `before` — optional entry id; only entries with a smaller id are returned.  To page through the
-      log pass the id of the last (oldest) entry of the previous page.
+    - `before` — optional entry id; only entries with a smaller id are returned.  To page through
+      the log pass the id of the last (oldest) entry of the previous page.
     - `limit` — optional number of entries to return, up to 256.  If omitted, 100 are returned.
 
     # Return value
