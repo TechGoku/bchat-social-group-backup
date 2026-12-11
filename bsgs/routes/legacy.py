@@ -184,7 +184,7 @@ def handle_post_legacy_message():
 
     user, room = legacy_check_user_room(write=True)
 
-    req = request.json
+    req = utils.request_json()
     data = utils.decode_base64(req.get('data'))
     sig = utils.decode_base64(req.get('signature'))
 
@@ -216,7 +216,7 @@ def handle_legacy_get_messages():
 
 @legacy.post("/compact_poll")
 def handle_comapct_poll():
-    req_list = request.json
+    req_list = utils.request_json()
     result = list()
     for req in req_list.get('requests', list()):
         try:
@@ -269,7 +269,7 @@ def process_legacy_file_upload_for_room(user, room, lifetime=config.UPLOAD_DEFAU
 
     # Slamming this all into memory is not very nice, but there's no terribly elegant way to get
     # around it when we have b64 input for legacy uploads.
-    file_b64 = request.json['file']
+    file_b64 = utils.request_json()['file']
     file_content = utils.decode_base64(file_b64)
 
     if len(file_content) > config.UPLOAD_FILE_MAX_SIZE:
@@ -312,7 +312,7 @@ def handle_legacy_delete_messages(ids=None):
     user, room = legacy_check_user_room(read=True)
 
     if ids is None:
-        ids = request.json['ids']
+        ids = utils.request_json()['ids']
 
     ids = room.delete_posts(ids, user)
 
@@ -330,7 +330,7 @@ def handle_legacy_single_delete(msgid):
 @legacy.post("/block_list")
 def handle_legacy_ban():
     user, room = legacy_check_user_room(moderator=True)
-    ban = User(session_id=request.json['public_key'], autovivify=True)
+    ban = User(session_id=utils.request_json()['public_key'], autovivify=True)
 
     room.ban_user(to_ban=ban, mod=user)
 
@@ -340,7 +340,7 @@ def handle_legacy_ban():
 @legacy.post("/ban_and_delete_all")
 def handle_legacy_banhammer():
     mod, room = legacy_check_user_room(moderator=True)
-    ban = User(session_id=request.json['public_key'], autovivify=True)
+    ban = User(session_id=utils.request_json()['public_key'], autovivify=True)
 
     with db.transaction():
         room.ban_user(to_ban=ban, mod=mod)
@@ -390,7 +390,7 @@ def handle_legacy_get_mods():
 def handle_legacy_add_admin():
     user, room = legacy_check_user_room(admin=True)
 
-    session_id = request.json["public_key"]
+    session_id = utils.request_json()["public_key"]
     if len(session_id) != 66 or not session_id.startswith("bd"):
         abort(http.BAD_REQUEST)
 

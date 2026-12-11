@@ -7,8 +7,9 @@ from . import auth, converters  # noqa: F401
 
 from io import BytesIO
 
-import qrencode
+import segno
 
+from PIL import Image
 from PIL.Image import NEAREST
 
 
@@ -44,8 +45,12 @@ def serve_invite_qr(room):
     if not room.default_read:
         abort(http.FORBIDDEN)
 
-    img = qrencode.encode(room.url)
+    # Same image as the libqrencode version this replaces: error level L, smallest version that
+    # fits, no quiet zone, dark=0/light=255 greyscale, scaled to 512x512.
+    qr = segno.make_qr(room.url, error="l", boost_error=False)
+    n = len(qr.matrix)
+    img = Image.frombytes("L", (n, n), bytes(0 if px else 255 for row in qr.matrix for px in row))
     data = BytesIO()
-    img = img[-1].resize((512, 512), NEAREST)
+    img = img.resize((512, 512), NEAREST)
     img.save(data, "PNG")
     return Response(data.getvalue(), mimetype="image/png")

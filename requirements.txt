@@ -1,0 +1,33 @@
+# Runtime dependencies for the social group server.  Install into a virtualenv:
+#     python3 -m venv venv && venv/bin/pip install -r requirements.txt
+# Requires Python 3.12 or later.
+#
+# Keep in sync with install_requires and extras_require in setup.cfg.  (The pins are caps at the next
+# major version so that an untested major release is never picked up silently on a fresh install.)
+
+# Web framework
+Flask>=3.0,<4
+Werkzeug>=3.0,<4
+
+# Database.  SQLAlchemy 2.x is not supported yet (the queries are written for the 1.4 API).
+SQLAlchemy>=1.4.54,<2
+SQLAlchemy-Utils>=0.41,<1
+# PostgreSQL driver (only used when the db url in bsgs.ini points at PostgreSQL).
+psycopg2-binary>=2.9.9,<3
+
+# Crypto
+PyNaCl>=1.5,<2
+cryptography>=43,<53
+pyOpenSSL>=24.2,<27
+
+# Message/media handling
+protobuf>=6.33.5,<8
+Pillow>=11.3,<14
+segno>=1.6,<2
+better-profanity>=0.7,<1
+
+# Logging
+coloredlogs>=15,<16
+
+# Application server (uwsgi runs the web workers and the mule process)
+uwsgi>=2.0.30,<3

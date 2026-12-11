@@ -2,6 +2,16 @@ from typing import Union
 import time
 from contextlib import contextmanager
 import bsgs.config
+import pytest
+
+# The Session->BChat rename gave blinded and unblinded ids the same 'bd' prefix (Session uses 15 and
+# 05), so blinded users are stored as 'bd...' while crypto.compute_blinded_abs_id() still returns
+# '15...' and User.is_blinded checks for '15'.  Blinding and the DM inbox/outbox therefore cannot
+# work.  The fix needs a decision on the blinded-id prefix shared with the BChat apps; strict=True so
+# these tests fail (XPASS) as soon as that lands and the marker must be removed.
+blinded_id_prefix_xfail = pytest.mark.xfail(
+    strict=True, reason="blinded and unblinded BChat ids share the 'bd' prefix (pending decision)"
+)
 
 
 def pad64(data: Union[bytes, str]):

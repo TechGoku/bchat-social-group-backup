@@ -54,6 +54,19 @@ def decode_hex_or_b64(data: bytes, size: int):
     raise ValueError("Invalid value: could not decode as hex or base64")
 
 
+def request_json():
+    """
+    Returns the current request body parsed as JSON, with the semantics of `request.json` in Flask
+    < 2.1 (which the endpoints were written against): None if the request Content-Type is not JSON,
+    and a 400 Bad Request if it is JSON but fails to parse.  Flask 2.1+ instead aborts with a 415
+    Unsupported Media Type when the Content-Type is not JSON, which breaks clients (and batch/onion
+    subrequests) that omit the Content-Type header.
+    """
+    if not request.is_json:
+        return None
+    return request.get_json()
+
+
 def _json_b64_impl(val):
     if isinstance(val, bytes) or isinstance(val, memoryview):
         return encode_base64(val)

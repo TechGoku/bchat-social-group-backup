@@ -1,7 +1,7 @@
 from .. import http, utils
 from . import auth
 
-from flask import abort, jsonify, g, Blueprint, request
+from flask import abort, jsonify, g, Blueprint
 
 # Room message retrieving/submitting endpoints
 
@@ -244,7 +244,7 @@ def post_message(room):
 
     - 403 Forbidden — if the invoking user does not have write permission to the room.
     """
-    req = request.json
+    req = utils.request_json()
 
     msg = room.add_post(
         g.user,
@@ -292,7 +292,7 @@ def edit_message(room, msg_id):
     - 403 Forbidden — if the invoking user does not have permission to edit the post (i.e. because
       they are not the original author or no longer have posting permission).
     """
-    req = request.json
+    req = utils.request_json()
 
     # TODO: files tracking
 

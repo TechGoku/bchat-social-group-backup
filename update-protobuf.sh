@@ -7,6 +7,12 @@ if ! [ -e "bsgs/__init__.py" ]; then
     exit 1
 fi
 
+# The generated code must come from a protoc matching the minimum protobuf runtime in
+# requirements.txt (protoc 33.x == protobuf 6.33).  Without a system protoc, use grpcio-tools:
+#     pip install grpcio-tools==1.81.2
+#     PROTOC="python -m grpc_tools.protoc" ./update-protobuf.sh
+protoc=${PROTOC:-protoc}
+
 protos=(session.proto)
 
 tmp=$(mktemp -d protobuf.XXXXXXXX)
@@ -16,7 +22,7 @@ for proto in "${protos[@]}"; do
     ln -s "../../bsgs/static/$proto" "bsgs/$proto"
 done
 
-protoc --python_out . bsgs/*.proto
+$protoc -I . --python_out . bsgs/*.proto
 
 for proto in "${protos[@]}"; do
     pb2_py="${proto/-/_}"

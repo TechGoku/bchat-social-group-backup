@@ -5,7 +5,7 @@ from ..model.message import Message
 from ..web import app
 from . import auth
 
-from flask import abort, jsonify, g, Blueprint, request, Response
+from flask import abort, jsonify, g, Blueprint, Response
 
 dm = Blueprint('dm', __name__)
 
@@ -103,7 +103,7 @@ def send_inbox(sid):
     if recip_user.banned:
         abort(http.NOT_FOUND)
 
-    req = request.json
+    req = utils.request_json()
     message = req.get('message')
     if message is None:
         app.logger.warning("No message provided")

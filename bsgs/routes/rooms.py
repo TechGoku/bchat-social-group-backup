@@ -1,10 +1,11 @@
-from .. import config, db, http
+from .. import config, db, http, utils
 from ..model import room as mroom, exc, user as muser
 from ..web import app
 from . import auth
 
 from flask import abort, jsonify, g, Blueprint, request, make_response, Response
-from werkzeug.http import http_date, parse_options_header
+from werkzeug.http import http_date
+from ..http_compat import parse_options_header
 from os import path, fstat
 import urllib.parse
 import time
@@ -213,7 +214,7 @@ def update_room(room):
       given `image` is invalid (i.e. does not exist, or is not uploaded to this room).
     """
 
-    req = request.json
+    req = utils.request_json()
 
     with db.transaction():
         did = False
@@ -425,7 +426,7 @@ def set_permissions(room, sid):
     """
 
     user = muser.User(session_id=sid, try_blinding=True)
-    req = request.json
+    req = utils.request_json()
 
     perms = {}
     for p in ('accessible', 'read', 'write', 'upload'):
@@ -634,7 +635,7 @@ def set_future_permissions(room, sid):
     """
 
     user = muser.User(session_id=sid, try_blinding=True)
-    req = request.json
+    req = utils.request_json()
 
     perms = {}
     for p in ('read', 'write', 'upload'):

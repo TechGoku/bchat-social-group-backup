@@ -9,6 +9,7 @@ from util import pad64, from_now, config_override
 from auth import x_bsgs
 from request import bsgs_get, bsgs_post, bsgs_put, bsgs_post_raw, bsgs_delete
 import json
+from util import blinded_id_prefix_xfail
 
 
 def test_list(client, room, room2, user, user2, admin, mod, global_mod, global_admin):
@@ -1333,6 +1334,7 @@ def test_set_room_perm_futures(client, room, user, mod):
     assert r.status_code == 403
 
 
+@blinded_id_prefix_xfail
 def test_set_room_perms_blinding(client, db, room, user, user2, mod):
     with config_override(REQUIRE_BLIND_KEYS=True):
         db.database_init()

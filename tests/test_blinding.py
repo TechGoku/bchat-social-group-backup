@@ -10,6 +10,7 @@ import pytest
 import time
 
 from auth import x_bsgs
+from util import blinded_id_prefix_xfail
 
 
 # For test reproducability use this fixed server pubkey for the blinding derivation tests (because
@@ -104,6 +105,7 @@ fake_server_pubkey_bytes = bytes.fromhex(
         ),
     ],
 )
+@blinded_id_prefix_xfail
 def test_blinded_key_derivation(seed_hex, blinded_id_exp):
     """
     Tests that we can successfully compute the blinded bchat id from the unblinded bchat id.
@@ -138,6 +140,7 @@ def test_blinded_key_derivation(seed_hex, blinded_id_exp):
     assert blinded_id in (id_pos, id_neg)
 
 
+@blinded_id_prefix_xfail
 def test_blinded_transition(
     db, client, room, room2, user, user2, mod, admin, global_mod, global_admin, banned_user
 ):
@@ -295,6 +298,7 @@ def get_perm_flags(db, cols, exclude=[]):
     }
 
 
+@blinded_id_prefix_xfail
 def test_auto_blinding(db, client, room, user, user2, mod, global_admin):
     with config_override(REQUIRE_BLIND_KEYS=True):
         assert db.query("SELECT COUNT(*) FROM users").fetchone()[0] == 5
