@@ -4,6 +4,7 @@ import coloredlogs
 from .. import config
 
 from . import (
+    audit_log,
     file_message,
     import_hacks,
     message_details_deleter,
@@ -53,6 +54,7 @@ def migrate(conn, *, check_only=False):
         token_epoch,
         upload_quota,
         perf_indexes,
+        audit_log,
     ):
         changes = False
         if check_only:

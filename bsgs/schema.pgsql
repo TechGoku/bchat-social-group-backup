@@ -490,4 +490,45 @@ CREATE INDEX messages_deleted ON messages(room, seqno) WHERE data IS NULL;
 CREATE INDEX users_moderator ON users(id) WHERE moderator;
 CREATE INDEX inbox_sender ON inbox(sender);
 
+-- Hash-chained moderation audit log (see bsgs/audit.py).  Keep in sync with
+-- bsgs/migrations/audit_log.py.
+CREATE TABLE admin_audit_log (
+    id BIGINT NOT NULL PRIMARY KEY,
+    at FLOAT NOT NULL,
+    actor BIGINT,
+    actor_session_id TEXT,
+    source TEXT NOT NULL,
+    action TEXT NOT NULL,
+    room BIGINT,
+    room_token TEXT,
+    target BIGINT,
+    target_session_id TEXT,
+    details TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+
+CREATE INDEX admin_audit_log_room ON admin_audit_log(room, id);
+
+CREATE INDEX admin_audit_log_action ON admin_audit_log(action);
+
+CREATE OR REPLACE FUNCTION trigger_admin_audit_log_append_only()
+RETURNS TRIGGER LANGUAGE PLPGSQL AS $$BEGIN
+    RAISE EXCEPTION 'admin_audit_log is append-only';
+END;$$;
+
+CREATE TRIGGER admin_audit_log_append_only BEFORE UPDATE OR DELETE ON admin_audit_log
+FOR EACH ROW EXECUTE PROCEDURE trigger_admin_audit_log_append_only();
+
+CREATE TRIGGER admin_audit_log_no_truncate BEFORE TRUNCATE ON admin_audit_log
+FOR EACH STATEMENT EXECUTE PROCEDURE trigger_admin_audit_log_append_only();
+
+CREATE TABLE admin_audit_head (
+    id INTEGER NOT NULL PRIMARY KEY CHECK(id = 0),
+    seq BIGINT NOT NULL,
+    hash TEXT NOT NULL
+);
+
+INSERT INTO admin_audit_head (id, seq, hash) VALUES (0, 0, '0000000000000000000000000000000000000000000000000000000000000000');
+
 COMMIT;

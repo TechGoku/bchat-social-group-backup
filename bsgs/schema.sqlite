@@ -441,4 +441,44 @@ CREATE INDEX messages_deleted ON messages(room, seqno) WHERE data IS NULL;
 CREATE INDEX users_moderator ON users(id) WHERE moderator;
 CREATE INDEX inbox_sender ON inbox(sender);
 
+-- Hash-chained moderation audit log (see bsgs/audit.py).  Keep in sync with
+-- bsgs/migrations/audit_log.py.
+CREATE TABLE admin_audit_log (
+    id INTEGER NOT NULL PRIMARY KEY, /* contiguous from 1; assigned from admin_audit_head.seq */
+    at FLOAT NOT NULL,
+    actor INTEGER, /* users.id; no foreign keys: entries outlive what they reference */
+    actor_session_id TEXT,
+    source TEXT NOT NULL, /* app, cli, or system */
+    action TEXT NOT NULL,
+    room INTEGER,
+    room_token TEXT,
+    target INTEGER,
+    target_session_id TEXT,
+    details TEXT NOT NULL, /* json */
+    prev_hash TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+
+CREATE INDEX admin_audit_log_room ON admin_audit_log(room, id);
+
+CREATE INDEX admin_audit_log_action ON admin_audit_log(action);
+
+CREATE TRIGGER admin_audit_log_no_update BEFORE UPDATE ON admin_audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'admin_audit_log is append-only');
+END;
+
+CREATE TRIGGER admin_audit_log_no_delete BEFORE DELETE ON admin_audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'admin_audit_log is append-only');
+END;
+
+CREATE TABLE admin_audit_head (
+    id INTEGER NOT NULL PRIMARY KEY CHECK(id = 0),
+    seq INTEGER NOT NULL,
+    hash TEXT NOT NULL
+);
+
+INSERT INTO admin_audit_head (id, seq, hash) VALUES (0, 0, '0000000000000000000000000000000000000000000000000000000000000000');
+
 COMMIT;

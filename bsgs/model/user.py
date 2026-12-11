@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .. import cache, crypto, db, config
+from .. import audit, cache, config, crypto, db
 from ..db import query
 from ..web import app
 from .exc import NoSuchUser, BadPermission
@@ -267,6 +267,7 @@ class User:
         u.global_moderator = True
         u.visible_mod = visible
         cache.room_mods.clear()  # global mods show up in every room's moderator list
+        audit.record('global.moderator_add', actor=added_by, target=u, admin=admin, visible=visible)
 
     def remove_moderator(self, *, removed_by: User, remove_admin_only: bool = False):
         """Removes this user's global moderator/admin status, if set."""
@@ -288,6 +289,9 @@ class User:
         self.global_admin = False
         self.global_moderator = False
         cache.room_mods.clear()
+        audit.record(
+            'global.moderator_remove', actor=removed_by, target=self, admin_only=remove_admin_only
+        )
 
     def ban(self, *, banned_by: User, timeout: Optional[float] = None):
         """
@@ -327,6 +331,7 @@ class User:
 
         app.logger.debug(f"{banned_by} globally banned {u}{f' for {timeout}s' if timeout else ''}")
         u.banned = True
+        audit.record('global.ban', actor=banned_by, target=u, timeout=timeout)
 
     def unban(self, *, unbanned_by: User):
         """
@@ -343,6 +348,7 @@ class User:
 
         app.logger.debug(f"{unbanned_by} removed global ban on {self}")
         self.banned = False
+        audit.record('global.unban', actor=unbanned_by, target=self)
 
     def verify(self, *, message: bytes, sig: bytes):
         """verify signature signed by this bchat id
