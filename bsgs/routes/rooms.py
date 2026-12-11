@@ -332,7 +332,8 @@ def get_user_permission_info(room, sid):
     """
 
     user = muser.User(session_id=sid, try_blinding=True)
-    return jsonify(addExtraPermInfo(room.user_permissions(user)))
+    perms = room.user_permissions(user)
+    return jsonify(addExtraPermInfo(perms) if perms else {})
 
 
 @rooms.get("/room/<Room:room>/futurePermissions")
