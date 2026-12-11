@@ -14,6 +14,7 @@ if config.PROFANITY_FILTER:
 # to identify the server's capabilities and act accordingly.
 capabilities = {
     'bsgs',  # Basic bsgs capabilities
+    'admin',  # Group administration API (bsgs/routes/admin.py)
     # 'newcap',  # Add here
 }
 
