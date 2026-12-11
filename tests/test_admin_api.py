@@ -879,3 +879,91 @@ def test_new_endpoints_need_signed_requests(api, client, room):
     sig[10] ^= 1
     bad['X-BSGS-Signature'] = utils.encode_base64(bytes(sig))
     assert client.get('/moderators', headers=bad).status_code == 401
+
+
+# --- Existing endpoints, as used by the administration app ----------------------------------------
+#
+# All of these run over both transports: directly over HTTP, and inside v4 onion requests.
+
+
+def test_list_rooms_and_room_details(api, radmin, gadmin, room, room2, user):
+    r = api(radmin).get('/rooms')
+    assert r.status == 200
+    rooms = {x['token']: x for x in r.json}
+    assert set(rooms) == {'test-room', 'room2'}
+    assert rooms['test-room']['admin'] and rooms['test-room']['moderator']
+    assert 'admin' not in rooms['room2'] and 'default_read' not in rooms['room2']
+    assert rooms['test-room']['admins'] == [radmin.session_id]
+
+    r = api(radmin).get('/room/test-room')
+    assert r.status == 200 and r.json == rooms['test-room']
+    assert {'default_read', 'default_accessible', 'default_write', 'default_upload'} <= set(r.json)
+    assert api(gadmin).get('/room/room2').json['global_admin'] is True
+    assert api(user).get('/room/test-room').json.get('admin') is None
+    assert api(radmin).get('/room/no-such-room').status == 404
+
+
+def test_upload_and_download_file(api, radmin, room, room2):
+    a = api(radmin)
+    data = bytes(range(256)) * 20
+    r = a.post(
+        '/room/test-room/file',
+        body=data,
+        headers={'Content-Disposition': "attachment; filename*=UTF-8''my%20file.png"},
+    )
+    assert r.status == 201
+    fid = r.json['id']
+
+    r = a.get(f'/room/test-room/file/{fid}')
+    assert r.status == 200 and r.data == data
+    assert r.headers['content-disposition'] == "attachment; filename*=UTF-8''my%20file.png"
+    assert r.headers['content-type'] == 'application/octet-stream'
+
+    assert a.get(f'/room/room2/file/{fid}').status == 404  # not a file of that room
+    assert a.get(f'/room/test-room/file/{fid + 1}').status == 404
+    assert api().get(f'/room/test-room/file/{fid}').status == 200  # (room is readable by all)
+
+
+def test_appoint_and_remove_moderators(api, radmin, gadmin, rmod, room, room2, user, user2):
+    def appoint(who, sid, **body):
+        return api(who).post(f'/user/{sid}/moderator', body).status
+
+    a = api(radmin)
+    sid = user.session_id
+    assert appoint(radmin, sid, rooms=['test-room'], moderator=True) == 200
+    info = a.get('/room/test-room').json
+    assert sid in info['moderators']
+    assert api(user).get('/room/test-room').json['moderator'] is True
+    assert api(user).get('/room/test-room/bans').status == 200
+
+    assert appoint(radmin, sid, rooms=['test-room'], admin=True) == 200
+    assert sid in a.get('/room/test-room').json['admins']
+    assert appoint(radmin, sid, rooms=['test-room'], admin=False) == 200
+    assert sid in a.get('/room/test-room').json['moderators']
+    assert appoint(radmin, sid, rooms=['test-room'], moderator=False) == 200
+    info = a.get('/room/test-room').json
+    assert sid not in info['moderators'] + info['admins']
+
+    # hidden moderators are listed to moderators only
+    assert appoint(radmin, sid, rooms=['test-room'], moderator=True, visible=False) == 200
+    assert a.get('/room/test-room').json['hidden_moderators'] == [sid]
+    assert 'hidden_moderators' not in api(user2).get('/room/test-room').json
+
+    # only admins of the room, not of other rooms or merely moderators
+    assert appoint(radmin, user2.session_id, rooms=['room2'], moderator=True) == 403
+    assert appoint(rmod, sid, rooms=['test-room'], moderator=True) == 403
+    assert appoint(radmin, sid, **{'global': True, 'moderator': True}) == 403
+    # (a room that doesn't exist is one you are not an admin of)
+    assert appoint(radmin, sid, rooms=['no-such-room'], moderator=True) == 403
+    assert appoint(radmin, sid, rooms=['test-room']) == 400
+
+    # global admins can appoint anywhere, and global moderators
+    assert appoint(gadmin, user2.session_id, rooms=['room2'], admin=True) == 200
+    assert appoint(gadmin, user2.session_id, **{'global': True, 'moderator': True}) == 200
+    assert api(user2).get('/moderators').status == 200
+
+    app_entries = [e for e in audit_entries() if e['source'] == 'app']
+    actions = [(e['action'], e['actor_session_id']) for e in app_entries]
+    assert ('room.moderator_add', radmin.session_id) in actions
+    assert ('room.moderator_remove', radmin.session_id) in actions
+    assert ('global.moderator_add', gadmin.session_id) in actions
