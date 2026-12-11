@@ -580,10 +580,7 @@ def test_room_stats(api, rmod, room, room2, user, user2, mod2, no_rate_limit):
 
     # deleted messages no longer count
     room.delete_posts([room.get_messages_for(user, recent=True)[0]['id']], deleter=user)
-    assert api(rmod).get('/room/test-room/stats').json['messages'] == {
-        'count': 1,
-        'size': len(m1),
-    }
+    assert api(rmod).get('/room/test-room/stats').json['messages'] == {'count': 1, 'size': len(m1)}
 
 
 # --- GET /room/<r>/filtered -----------------------------------------------------------------------

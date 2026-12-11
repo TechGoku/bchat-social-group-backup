@@ -242,9 +242,7 @@ def get_room_stats(room):
     a_count, a_size = room.attachments_size()
     return jsonify(
         {
-            'active_users': {
-                f'{d}d': int(room.active_users_last(d * 86400.0)) for d in (1, 7, 30)
-            },
+            'active_users': {f'{d}d': int(room.active_users_last(d * 86400.0)) for d in (1, 7, 30)},
             'messages': {'count': int(count), 'size': int(size)},
             'attachments': {'count': int(a_count), 'size': int(a_size)},
         }
