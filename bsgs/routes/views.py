@@ -19,15 +19,15 @@ views = Blueprint('views', __name__)
 # Flask serves.  They are deliberately *not* added to API/onion responses, which clients consume
 # directly and which are never rendered by a browser.
 #
-# The page uses only same-origin scripts and styles (no inline script or style).  'unsafe-eval' is
-# required by the bundled protobuf.js, which generates its (de)serializers with `new Function`; the
-# favicon is an external image.
+# The page uses only same-origin scripts, styles and images (no inline script or style, no
+# eval: view_room.js reads the protobuf messages itself, and the favicon is served locally), so
+# the policy allows nothing else.  tests/test_viewer_csp.py checks this.
 VIEWER_HEADERS = {
     'Content-Security-Policy': "; ".join(
         (
             "default-src 'self'",
-            "script-src 'self' 'unsafe-eval'",
-            "img-src 'self' https://avatars.githubusercontent.com",
+            "script-src 'self'",
+            "img-src 'self'",
             "object-src 'none'",
             "base-uri 'none'",
             "form-action 'none'",
