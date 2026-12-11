@@ -112,6 +112,7 @@ CREATE TABLE files (
 CREATE INDEX files_room ON files(room);
 CREATE INDEX files_expiry ON files(expiry);
 CREATE INDEX files_message ON files(message);
+CREATE INDEX files_uploader ON files(uploader, uploaded); /* per-user upload quota */
 -- When we delete a room all its files will have room set to NULL but we *also* need to mark them
 -- for immediate expiry so that the file pruner finds them to clean them up at the next cleanup
 -- check.
@@ -475,5 +476,13 @@ CREATE TABLE inbox (
 );
 CREATE INDEX inbox_recipient ON inbox(recipient);
 
+-- Per-(user, room) legacy auth token epochs; bumping one revokes that user's legacy tokens for the
+-- room (see bsgs/legacy_token.py).  No row means epoch 0, i.e. the original, never-expiring token.
+CREATE TABLE legacy_token_epochs (
+    "user" BIGINT NOT NULL REFERENCES users ON DELETE CASCADE,
+    room BIGINT NOT NULL REFERENCES rooms ON DELETE CASCADE,
+    epoch BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY("user", room)
+);
 
 COMMIT;

@@ -4,7 +4,7 @@ import json
 from ..web import app
 from .. import crypto, http, utils
 
-from .subrequest import make_subrequest
+from .subrequest import make_subrequest, forbidden_subrequest_target
 
 onion_request = Blueprint('onion_request', __name__)
 
@@ -77,6 +77,9 @@ def handle_v3_onionreq_plaintext(body):
             endpoint = '/legacy/' + endpoint
             if auth_code:
                 subreq_headers["Authorization"] = auth_code
+        forbidden = forbidden_subrequest_target(endpoint, from_batch=False)
+        if forbidden:
+            raise RuntimeError(f"Invalid v3 onion request: {forbidden}")
 
         response, _headers = make_subrequest(
             method,
@@ -211,6 +214,9 @@ def handle_v4_onionreq_plaintext(body):
         method, endpoint = meta['method'], meta['endpoint']
         if not endpoint.startswith('/'):
             raise RuntimeError("Invalid v4 onion request: endpoint must start with /")
+        forbidden = forbidden_subrequest_target(endpoint, from_batch=False)
+        if forbidden:
+            raise RuntimeError(f"Invalid v4 onion request: {forbidden}")
 
         response, headers = make_subrequest(
             method,
@@ -283,7 +289,7 @@ def handle_v4_onion_request():
     # for us* in the json (which include things like the encryption type and ephemeral key):
     try:
         junk = crypto.parse_junk(request.data)
-    except RuntimeError as e:
+    except Exception as e:  # (e.g. RuntimeError for bad crypto, ValueError for a truncated body)
         app.logger.warning("Failed to decrypt onion request: {}".format(e))
         abort(http.BAD_REQUEST)
 

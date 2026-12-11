@@ -13,6 +13,8 @@ from . import (
     room_accessible,
     room_moderators,
     seqno_etc,
+    token_epoch,
+    upload_quota,
     user_permissions,
     user_perm_futures,
     v_0_1_x,
@@ -47,6 +49,8 @@ def migrate(conn, *, check_only=False):
         user_permissions,
         file_message,
         import_hacks,
+        token_epoch,
+        upload_quota,
     ):
         changes = False
         if check_only:

@@ -2,8 +2,29 @@ from ..web import app
 
 from flask import request, g
 from io import BytesIO
+import re
 import traceback
 from typing import Optional, Union
+
+# Onion request endpoints.  These must never be the target of a subrequest: nesting serves no
+# purpose and each level costs another decryption pass and request context, at a depth chosen by
+# the requester.
+_ONION_ENDPOINT = re.compile(r'^/*(?:beldex|oxen|loki)/v\d+/lsrpc/*(?:\?.*)?$', re.IGNORECASE)
+# Batch endpoints; these may be the target of an onion request but not of another batch request
+# (which would multiply the subrequest count limit).
+_BATCH_ENDPOINT = re.compile(r'^/*(?:batch|sequence)/*(?:\?.*)?$', re.IGNORECASE)
+
+
+def forbidden_subrequest_target(path: str, *, from_batch: bool):
+    """
+    Returns a reason string if `path` must not be invoked as a subrequest, None if it is allowed.
+    Onion endpoints are never allowed; batch endpoints are not allowed from within a batch.
+    """
+    if _ONION_ENDPOINT.match(path):
+        return "onion request endpoints cannot be nested"
+    if from_batch and _BATCH_ENDPOINT.match(path):
+        return "batch requests cannot be nested"
+    return None
 
 
 def make_subrequest(

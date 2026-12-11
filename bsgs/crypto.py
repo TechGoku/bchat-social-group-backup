@@ -24,6 +24,77 @@ if [int(v) for v in nacl.__version__.split('.')] < [1, 4]:
     raise ImportError("BSGS requires nacl v1.4.0+")
 
 
+def write_new_key_file(path: str, data: bytes):
+    """
+    Atomically creates the private key file `path` with mode 0600 containing `data`.  The data is
+    written to a private temporary file in the same directory, which is then hard-linked to `path`:
+    the key file never exists partially written or with looser permissions, and an existing key file
+    is never overwritten.  Returns True if the file was created, False if `path` already exists
+    (e.g. because another worker process starting at the same time created it first).
+    """
+    directory, name = os.path.split(os.path.abspath(path))
+    tmp = os.path.join(directory, f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            os.fchmod(f.fileno(), 0o600)  # in case of a weird umask
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            return False
+        except OSError:
+            # Filesystem without hard links: fall back to an exclusive create (which is still
+            # race-free and never overwrites, but is not atomic with respect to the content).
+            try:
+                fd2 = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                return False
+            with os.fdopen(fd2, 'wb') as f:
+                f.write(data)
+        return True
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def warn_if_key_file_exposed(path: str):
+    """
+    Logs a loud warning if the key file is readable or writable by group/others.  Returns True if
+    the permissions are too open.  (Anyone who can read the key file can impersonate the server,
+    decrypt onion requests to it, and forge legacy auth tokens.)
+    """
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except OSError:
+        return False
+    if not mode & 0o077:
+        return False
+    config.logger.critical(
+        "\n"
+        "************************************************************************************\n"
+        f"SECURITY WARNING: the private key file {path} has mode {mode:04o}: it can be read\n"
+        "or modified by other users on this machine.  Anyone who can read it can impersonate this\n"
+        "server and forge legacy auth tokens.  Restrict it now:\n"
+        f"    chmod 600 {path}\n"
+        "and if it may have been exposed, generate a new key (clients will need the new server\n"
+        "public key).\n"
+        "************************************************************************************"
+    )
+    return True
+
+
+def _read_key_file(path: str):
+    with open(path, 'rb') as f:
+        key = PrivateKey(f.read())
+    warn_if_key_file_exposed(path)
+    return key
+
+
 def persist_privkey():
     """
     Writes the current private key to disk if it is ephemeral.  This is done automatically when a
@@ -31,20 +102,27 @@ def persist_privkey():
     manually if the key should be persisted.
 
     If the key was loaded from disk originally then this does nothing.
+
+    The file is created atomically with mode 0600 and never overwrites an existing file.  If
+    another process created the key file first, its key is adopted instead (only possible while the
+    module is still being imported; later it is an error).
     """
-    global ephemeral_privkey
+    global ephemeral_privkey, _privkey
     if ephemeral_privkey:
-        with open(os.open(config.KEY_FILE, os.O_CREAT | os.O_WRONLY, 0o400), 'wb') as f:
-            f.write(_privkey.encode())
-        ephemeral_privkey = False
+        if write_new_key_file(config.KEY_FILE, _privkey.encode()):
+            ephemeral_privkey = False
+        elif '_privkey_bytes' in globals():
+            raise RuntimeError(f"Cannot persist key: {config.KEY_FILE} already exists")
+        else:
+            _privkey = _read_key_file(config.KEY_FILE)
+            ephemeral_privkey = False
 
 
 ephemeral_privkey = True
 
 # generate seed as needed
 if os.path.exists(config.KEY_FILE):
-    with open(config.KEY_FILE, 'rb') as f:
-        _privkey = PrivateKey(f.read())
+    _privkey = _read_key_file(config.KEY_FILE)
     ephemeral_privkey = False
 else:
     _privkey = PrivateKey.generate()

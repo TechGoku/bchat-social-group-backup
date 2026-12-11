@@ -20,7 +20,10 @@ const setup = async () => {
         const root = protobuf.parse(proto).root;
 
         const Message = root.lookupType("signalservice.Content");
-        const url = window.poll_room_url;
+        // The room token and poll URL come from data-* attributes (not inline script) so that the
+        // page can be served with a Content-Security-Policy that forbids inline scripts.
+        const url = elem.dataset.pollUrl;
+        const room = elem.dataset.room;
         const update = async () => {
             const req = await fetch(url);
             if(req.status != 200)
@@ -37,7 +40,7 @@ const setup = async () => {
 
             if(msgs.length === 0)
             {
-                elem.appendChild(document.createTextNode(`the ${window.view_room} room is empty`));
+                elem.appendChild(document.createTextNode(`the ${room} room is empty`));
             }
 
             for(let msg of msgs.reverse())

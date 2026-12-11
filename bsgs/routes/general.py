@@ -1,8 +1,9 @@
 from ..web import app
 from ..model import capabilities
+from .. import config
 from .. import http
 from .. import utils
-from .subrequest import make_subrequest
+from .subrequest import make_subrequest, forbidden_subrequest_target
 
 from flask import request, abort, jsonify, Blueprint
 
@@ -94,6 +95,11 @@ def parse_batch_request(req):
         app.logger.warning(f"Bad batch request: path must start with /, got: [{path}]")
         abort(http.BAD_REQUEST)
 
+    forbidden = forbidden_subrequest_target(path, from_batch=True)
+    if forbidden:
+        app.logger.warning(f"Bad batch request: {forbidden}")
+        abort(http.BAD_REQUEST)
+
     n_bodies = sum(k in req for k in ('b64', 'json', 'bytes'))
     if has_body:
         if not n_bodies:
@@ -148,6 +154,12 @@ def batch(_sequential=False):
 
     subreqs = utils.request_json()
     if not isinstance(subreqs, list):
+        abort(http.BAD_REQUEST)
+
+    if len(subreqs) > config.BATCH_MAX_REQUESTS:
+        app.logger.warning(
+            f"Bad batch request: {len(subreqs)} subrequests > limit {config.BATCH_MAX_REQUESTS}"
+        )
         abort(http.BAD_REQUEST)
 
     # Expand this into a list first (rather than during iteration below) so that we abort everything

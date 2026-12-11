@@ -808,6 +808,9 @@ def upload_file(room):
     - 404 Not Found — Returned if the room does not exist, or is configured as inaccessible (and
       this user doesn't have access).
 
+    - 429 Too Many Requests — Returned if the user has exceeded the server's upload quota (a limit
+      on uploads per user per day, across all rooms; moderators are exempt).
+
     # Return value
 
     On successful upload this endpoint returns a 201 (Created) status code (*not* 200), with a JSON
@@ -936,6 +939,7 @@ def serve_file_with_ignored_filename(room, fileId, filename):
 
 
 @rooms.delete("/room/<Room:room>/all/<SessionID:sid>")
+@auth.user_required
 def delete_all_posts(room, sid):
     """
     Deletes all posts from a room made by a user
