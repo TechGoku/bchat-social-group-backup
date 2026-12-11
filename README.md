@@ -264,8 +264,9 @@ sudo ./install.sh
 sudo systemctl restart bsgs
 ```
 
-`install.sh` is the same script as for the first install: it updates the dependencies and leaves
-your data and `bsgs.ini` alone.  Database upgrades run automatically when the service starts;
+`install.sh` is the same script as for the first install: it updates the dependencies (to the
+newest releases that the version ranges in `requirements.txt` allow) and leaves your data and
+`bsgs.ini` alone.  Database upgrades run automatically when the service starts;
 `bsgs --check-upgrades` reports whether any are pending (exit status 5) without starting the server.
 New settings in `bsgs.ini.sample` all have working defaults, but compare it with your `bsgs.ini` from
 time to time.  If `contrib/bsgs.service` changed, copy it over again and run
@@ -276,8 +277,9 @@ from the new `bsgs/templates` and `bsgs/static` when upgrading from a version th
 `bsgs/static/protobuf.min.js`: the viewer no longer uses protobuf.js (its Content-Security-Policy now
 forbids `eval` and any external host), so an old copy of the page would show no messages.
 
-Keep the operating system patched too.  Running `sudo ./install.sh` again picks up newer releases of
-the Python dependencies within the version ranges pinned in `requirements.txt`.
+Keep the operating system patched too, and run `sudo ./install.sh` followed by a restart from time
+to time even when there is no new release of bsgs, to pick up security fixes in the Python
+dependencies.
 
 ## Docker
 

@@ -75,8 +75,10 @@ else
 fi
 
 step "Installing dependencies (uwsgi is compiled from source, which can take a minute or two)"
-# uwsgi has no binary wheels: this needs a C compiler and the Python headers.
-"$VENV/bin/python" -m pip install --requirement "$SRC_DIR/requirements.txt" ||
+# uwsgi has no binary wheels: this needs a C compiler and the Python headers.  --upgrade brings
+# the packages to the newest versions requirements.txt allows, which is how security fixes in
+# them reach an existing installation.
+"$VENV/bin/python" -m pip install --upgrade --requirement "$SRC_DIR/requirements.txt" ||
     die "pip failed.  If it was compiling uwsgi, install the build tools first.  On Debian/Ubuntu: apt install build-essential python3-dev"
 
 step "Installing bsgs from $SRC_DIR (editable: the code is used from this directory)"
