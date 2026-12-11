@@ -1536,3 +1536,79 @@ def test_onion_v4_wrong_key_is_refused(client, radmin, room):
     info, _ = decrypt_reply(r.data, v=4, enc_type='xchacha20')
     assert info['code'] == 401
     assert room.name == 'Test room' and query("SELECT name FROM rooms").first()[0] == 'Test room'
+
+
+# --- docs/admin-api.md ----------------------------------------------------------------------------
+
+
+def doc_signing_code():
+    """The `sign_headers` function of the worked example in docs/admin-api.md"""
+    import os
+    import re
+
+    path = os.path.join(os.path.dirname(__file__), '..', 'docs', 'admin-api.md')
+    text = open(path).read()
+    code = re.search(r"```python\n# sign-example\n(.*?)```", text, re.S).group(1)
+    ns = {}
+    exec(code, ns)
+    return text, ns['sign_headers']
+
+
+def test_documented_signing_example(db):
+    text, sign_headers = doc_signing_code()
+    seed = bytes(range(32))
+    server_pubkey = bytes.fromhex('fedcba9876543210' * 4)
+    nonce = bytes(range(16))
+
+    def sign(method, path, body=b''):
+        return sign_headers(seed, server_pubkey, method, path, body, nonce, 1700000000)
+
+    h = sign('GET', '/room/test-room/bans')
+    assert h['X-BSGS-Pubkey'] == '00' + SigningKey(seed).verify_key.encode().hex()
+    assert h['X-BSGS-Nonce'] == 'AAECAwQFBgcICQoLDA0ODw==' and nonce.hex() in text
+    assert h['X-BSGS-Timestamp'] == '1700000000'
+    assert f"X-BSGS-Pubkey: {h['X-BSGS-Pubkey']}" in text
+    assert f"X-BSGS-Signature: {h['X-BSGS-Signature']}" in text
+
+    body = b'{"name":"New name"}'
+    assert len(body) == 19
+    h = sign('PUT', '/room/test-room', body)
+    assert blake2b(body, digest_size=64).hex() in text
+    assert f"X-BSGS-Signature: {h['X-BSGS-Signature']}" in text
+
+    h = sign('GET', '/audit?room=test-room&limit=50')
+    assert h['X-BSGS-Signature'] in text
+
+    u = SeedUser(seed)
+    assert u.pubkey_header in text and u.session_id in text
+    assert u.ed_key.verify_key.encode().hex() in text
+    assert 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210' in text
+
+
+def test_documented_signing_code_is_what_the_server_checks(client, room, radmin):
+    """A request signed with the code of the documentation is accepted; the code signs like the
+    helper of the test suite."""
+    _, sign_headers = doc_signing_code()
+    seed = bytes([3]) * 32  # radmin
+    for method, path, body in [
+        ('GET', '/room/test-room/bans', b''),
+        ('GET', '/audit?room=test-room&limit=5', b''),
+        ('PUT', '/room/test-room', b'{"name":"Documented"}'),
+    ]:
+        h = sign_headers(seed, crypto.server_pubkey_bytes, method, path, body)
+        r = client.open(
+            path,
+            method=method,
+            data=body or None,
+            headers={**h, 'Content-Type': 'application/json'},
+        )
+        assert r.status_code == 200, (method, path)
+    assert client.get('/room/test-room').json['name'] == 'Documented'
+
+    h, nonce, ts, sig = auth.x_bsgs_raw(
+        radmin.ed_key, crypto.server_pubkey, 'PUT', '/room/test-room', b'{"a":1}'
+    )
+    args = (seed, crypto.server_pubkey_bytes, 'PUT', '/room/test-room', b'{"a":1}', nonce, ts)
+    ours = sign_headers(*args)
+    assert ours['X-BSGS-Signature'] == h['X-BSGS-Signature']
+    assert ours['X-BSGS-Pubkey'] == h['X-BSGS-Pubkey']
