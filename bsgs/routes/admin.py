@@ -432,15 +432,6 @@ CORS_HEADERS = {
 }
 
 
-def cors_origin():
-    """Returns the Origin of the current request if it may use this API cross-origin, else None.
-    Only the outermost request counts: onion and batch subrequests (which inherit the outer
-    request's headers) never get CORS headers of their own."""
-    if g.get('admin_cors_request') is not request._get_current_object():
-        return None
-    return g.admin_cors_origin
-
-
 def cors_before_request():
     if 'admin_cors_request' in g:  # A subrequest of a request we have already looked at.
         return None
@@ -456,11 +447,17 @@ def cors_before_request():
 
 
 def cors_after_request(response):
+    # Only the outermost request counts: onion and batch subrequests (which inherit the outer
+    # request's headers) never get CORS headers of their own.
+    if g.get('admin_cors_request') is not request._get_current_object():
+        return response
+
     if config.ADMIN_CORS_ORIGINS and request.headers.get('Origin'):
+        # The answer depends on the origin (that of an origin that may not use the API has no
+        # CORS headers), whatever a cache in between might think.
         response.vary.add('Origin')
-    origin = cors_origin()
-    if origin:
-        response.headers['Access-Control-Allow-Origin'] = origin
+    if g.admin_cors_origin:
+        response.headers['Access-Control-Allow-Origin'] = g.admin_cors_origin
         response.headers.update(CORS_HEADERS)
     return response
 

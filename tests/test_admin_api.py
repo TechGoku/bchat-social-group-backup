@@ -1104,3 +1104,318 @@ def test_pin_and_unpin(api, radmin, rmod, room, user, no_rate_limit):
     assert a.post('/room/test-room/unpin/all').status == 200
     assert 'pinned_messages' not in a.get('/room/test-room').json
     assert a.post('/room/test-room/pin/99999').status == 404
+
+
+# --- CORS -----------------------------------------------------------------------------------------
+
+ORIGIN = 'https://admin.example.net'
+OTHER_ORIGIN = 'http://localhost:8080'
+CORS_ALLOW_HEADERS = (
+    'Content-Type, Content-Disposition, X-BSGS-Pubkey, X-BSGS-Nonce, X-BSGS-Timestamp, '
+    'X-BSGS-Signature'
+)
+
+
+@pytest.fixture
+def cors():
+    """Enables CORS for ORIGIN and OTHER_ORIGIN (as [admin] cors_origins would)"""
+    with config_override(ADMIN_CORS_ORIGINS=(ORIGIN, OTHER_ORIGIN)):
+        yield
+
+
+def cors_headers(r):
+    return {k.lower(): v for k, v in r.headers if k.lower().startswith('access-control')}
+
+
+def assert_cors_headers(r, origin):
+    assert r.headers['Access-Control-Allow-Origin'] == origin
+    assert 'Origin' in [v.strip() for v in r.headers['Vary'].split(',')]
+    assert r.headers['Access-Control-Allow-Methods'] == 'GET, POST, PUT, DELETE, OPTIONS'
+    assert r.headers['Access-Control-Allow-Headers'] == CORS_ALLOW_HEADERS
+    assert r.headers['Access-Control-Max-Age'] == '600'
+    assert 'Access-Control-Allow-Credentials' not in r.headers
+    assert set(cors_headers(r)) == {
+        'access-control-allow-origin',
+        'access-control-allow-methods',
+        'access-control-allow-headers',
+        'access-control-max-age',
+    }
+
+
+def test_cors_is_off_by_default(client, room, gadmin):
+    assert config.ADMIN_CORS_ORIGINS == ()
+
+    def non_date(r):
+        return sorted((k, v) for k, v in r.headers if k.lower() != 'date')
+
+    for path in ('/capabilities', '/room/test-room', '/moderators', '/no/such/path'):
+        plain = client.get(path)
+        with_origin = client.get(path, headers={'Origin': ORIGIN})
+        assert cors_headers(with_origin) == {}
+        assert non_date(with_origin) == non_date(plain)
+        assert with_origin.status_code == plain.status_code
+
+    h = auth.x_bsgs(gadmin.ed_key, crypto.server_pubkey, 'GET', '/moderators')
+    r = client.get('/moderators', headers={**h, 'Origin': ORIGIN})
+    assert r.status_code == 200 and cors_headers(r) == {} and 'Vary' not in r.headers
+
+    # A preflight is not answered: it gets whatever the server said before CORS existed
+    pre = {
+        'Origin': ORIGIN,
+        'Access-Control-Request-Method': 'PUT',
+        'Access-Control-Request-Headers': 'x-bsgs-pubkey',
+    }
+    r = client.options('/room/test-room', headers=pre)
+    assert r.status_code != 204 and cors_headers(r) == {}
+    assert non_date(r) == non_date(client.options('/room/test-room'))
+
+
+def test_cors_simple_request(client, cors, room, radmin):
+    r = client.get('/capabilities', headers={'Origin': ORIGIN})
+    assert r.status_code == 200
+    assert_cors_headers(r, ORIGIN)
+
+    # signed requests, with the headers the app sends
+    path = '/room/test-room/bans'
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'GET', path)
+    r = client.get(path, headers={**h, 'Origin': ORIGIN})
+    assert r.status_code == 200 and r.json == []
+    assert_cors_headers(r, ORIGIN)
+
+    body = json.dumps({'name': 'From the web'}).encode()
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'PUT', '/room/test-room', body)
+    r = client.put(
+        '/room/test-room',
+        data=body,
+        headers={**h, 'Origin': OTHER_ORIGIN, 'Content-Type': 'application/json'},
+    )
+    assert r.status_code == 200
+    assert_cors_headers(r, OTHER_ORIGIN)  # each origin is echoed as it is, never `*`
+    assert client.get('/room/test-room').json['name'] == 'From the web'
+
+
+@pytest.mark.parametrize(
+    'method,path,status',
+    [
+        ('GET', '/moderators', 401),
+        ('GET', '/no/such/path', 404),
+        ('GET', '/room/no-such-room', 404),
+        ('PUT', '/room/no-such-room', 405),
+        ('POST', '/rooms', 401),
+        ('GET', '/room/test-room/bans', 401),
+    ],
+)
+def test_cors_headers_on_error_responses(client, cors, room, method, path, status):
+    # so that the browser lets the app see the status code of a refusal
+    r = client.open(path, method=method, headers={'Origin': ORIGIN})
+    assert r.status_code == status
+    assert_cors_headers(r, ORIGIN)
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        '/capabilities',
+        '/rooms',
+        '/room/test-room',
+        '/room/test-room/bans',
+        '/room/test-room/file',
+        '/room/no-such-room',
+        '/audit',
+        '/beldex/v4/lsrpc',
+        '/no/such/path',
+        '/',
+    ],
+)
+def test_cors_preflight(client, cors, room, path):
+    pre = {
+        'Origin': ORIGIN,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type,x-bsgs-pubkey,x-bsgs-signature',
+    }
+    r = client.options(path, headers=pre)
+    assert r.status_code == 204
+    assert r.data == b''
+    assert_cors_headers(r, ORIGIN)
+
+
+def test_cors_preflight_is_never_authenticated(client, cors, room, banned_user):
+    pre = {'Origin': ORIGIN, 'Access-Control-Request-Method': 'GET'}
+    good = auth.x_bsgs(banned_user.ed_key, crypto.server_pubkey, 'OPTIONS', '/rooms')
+
+    # None of what the auth hook would refuse stops the preflight: broken headers (400), a bad
+    # signature (401), a banned user (403)
+    garbage = {'X-BSGS-Pubkey': 'not-a-key'}
+    badsig = dict(good, **{'X-BSGS-Signature': utils.encode_base64(bytes(64))})
+    for h in (garbage, badsig, good):
+        # (without the Origin these are indeed refused)
+        assert client.options('/rooms', headers=h).status_code in (400, 401, 403)
+        r = client.options('/rooms', headers={**h, **pre})
+        assert r.status_code == 204, h
+        assert_cors_headers(r, ORIGIN)
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        'https://evil.example',
+        'https://admin.example.net.evil.example',
+        'https://evil.example/https://admin.example.net',
+        'https://admin.example.net/',
+        'https://admin.example.net:443',
+        'http://admin.example.net',
+        'https://ADMIN.EXAMPLE.NET',
+        'https://sub.admin.example.net',
+        'http://localhost',
+        'null',
+        '*',
+        '',
+    ],
+)
+def test_cors_other_origins_get_nothing(client, cors, room, radmin, origin):
+    r = client.get('/capabilities', headers={'Origin': origin})
+    assert r.status_code == 200
+    assert cors_headers(r) == {}
+
+    path = '/room/test-room/bans'
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'GET', path)
+    r = client.get(path, headers={**h, 'Origin': origin})
+    assert r.status_code == 200 and cors_headers(r) == {}
+
+    pre = {'Origin': origin, 'Access-Control-Request-Method': 'GET'}
+    r = client.options('/room/test-room', headers=pre)
+    assert r.status_code != 204 and cors_headers(r) == {}
+    assert client.options('/no/such/path', headers=pre).status_code != 204
+
+
+def test_cors_origin_header_absent(client, cors, room):
+    r = client.get('/capabilities')
+    assert cors_headers(r) == {} and 'Vary' not in r.headers
+    assert client.options('/room/test-room').status_code != 204
+
+
+def test_cors_caches_are_told_about_the_origin(client, cors, room):
+    # An answer to a request from a non-matching origin differs from the one a matching origin gets
+    for origin in ('https://evil.example', ORIGIN):
+        r = client.get('/capabilities', headers={'Origin': origin})
+        assert [v.strip() for v in r.headers['Vary'].split(',')] == ['Origin']
+
+
+def test_cors_config_is_read_per_request(client, room):
+    assert cors_headers(client.get('/capabilities', headers={'Origin': ORIGIN})) == {}
+    with config_override(ADMIN_CORS_ORIGINS=(ORIGIN,)):
+        assert_cors_headers(client.get('/capabilities', headers={'Origin': ORIGIN}), ORIGIN)
+        assert cors_headers(client.get('/capabilities', headers={'Origin': OTHER_ORIGIN})) == {}
+    assert cors_headers(client.get('/capabilities', headers={'Origin': ORIGIN})) == {}
+
+
+def test_cors_with_onion_requests(client, cors, room, radmin):
+    # A browser can call the onion endpoint directly (e.g. through a gateway); the CORS headers are
+    # for that outer request only, not for the request carried inside it.
+    path = '/room/test-room/bans'
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'GET', path)
+    req = {'method': 'GET', 'endpoint': path, 'headers': h}
+    payload = build_payload(req, v=4, enc_type='xchacha20')
+
+    r = client.post('/beldex/v4/lsrpc', data=payload, headers={'Origin': ORIGIN})
+    assert r.status_code == 200
+    assert_cors_headers(r, ORIGIN)
+    info, body = decrypt_reply(r.data, v=4, enc_type='xchacha20')
+    assert info['code'] == 200 and json.loads(body) == []
+    assert not [k for k in info['headers'] if k.startswith('access-control')]
+    assert 'vary' not in info['headers']
+
+    # and the inner request's own headers can't ask for anything:
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'GET', path)
+    req['headers'] = {**h, 'Origin': OTHER_ORIGIN}
+    payload = build_payload(req, v=4, enc_type='xchacha20')
+    r = client.post('/beldex/v4/lsrpc', data=payload)
+    assert cors_headers(r) == {}
+    info, body = decrypt_reply(r.data, v=4, enc_type='xchacha20')
+    assert info['code'] == 200
+    assert not [k for k in info['headers'] if k.startswith('access-control')]
+
+
+def test_cors_preflight_hook_comes_first(client):
+    from bsgs.routes import admin
+
+    assert client.application.before_request_funcs[None][0] is admin.cors_before_request
+
+
+# --- [admin] cors_origins in the config file ------------------------------------------------------
+
+
+def load_ini(tmp_path, monkeypatch, text):
+    ini = tmp_path / 'test.ini'
+    ini.write_text(text)
+    monkeypatch.setenv('BSGS_CONFIG', str(ini))
+    config.load_config()
+
+
+def test_config_cors_origins(tmp_path, monkeypatch):
+    with config_override(ADMIN_CORS_ORIGINS=()):
+        load_ini(
+            tmp_path,
+            monkeypatch,
+            """
+[admin]
+cors_origins =
+    https://admin.example.net
+
+    http://LocalHost:8080
+  https://other.example
+""",
+        )
+        assert config.ADMIN_CORS_ORIGINS == (
+            'https://admin.example.net',
+            'http://localhost:8080',
+            'https://other.example',
+        )
+        load_ini(tmp_path, monkeypatch, "[admin]\ncors_origins = https://one.example\n")
+        assert config.ADMIN_CORS_ORIGINS == ('https://one.example',)
+        load_ini(tmp_path, monkeypatch, "[admin]\ncors_origins =\n")
+        assert config.ADMIN_CORS_ORIGINS == ()
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        '*',
+        'https://*.example.net',
+        'https://admin.example.net/',
+        'https://admin.example.net/app',
+        'admin.example.net',
+        'ftp://admin.example.net',
+        'null',
+        'https://a.example, https://b.example',
+        'https://a.example\n    https://b.example/',
+    ],
+)
+def test_config_cors_origins_invalid(tmp_path, monkeypatch, value):
+    value = value.replace('\n', '\n    ')
+    with config_override(ADMIN_CORS_ORIGINS=()):
+        with pytest.raises(RuntimeError, match='cors_origins'):
+            load_ini(tmp_path, monkeypatch, f"[admin]\ncors_origins =\n    {value}\n")
+        assert config.ADMIN_CORS_ORIGINS == ()
+
+
+def test_sample_config_documents_cors_origins(tmp_path, monkeypatch):
+    import os
+
+    sample = open(os.path.join(os.path.dirname(__file__), '..', 'bsgs.ini.sample')).read()
+    assert '[admin]' in sample
+
+    # With the [admin] example uncommented, the sample is a valid configuration
+    lines, in_admin = [], False
+    for line in sample.splitlines():
+        if line.startswith('['):
+            in_admin = line == '[admin]'
+        if line.startswith('[') and not in_admin:
+            continue
+        if in_admin and line.startswith(';') and ('cors_origins' in line or 'http' in line):
+            line = line[1:]
+        if in_admin:
+            lines.append(line)
+    with config_override(ADMIN_CORS_ORIGINS=()):
+        load_ini(tmp_path, monkeypatch, '\n'.join(lines))
+        assert config.ADMIN_CORS_ORIGINS == ('https://admin.example.net', 'http://localhost:8080')
