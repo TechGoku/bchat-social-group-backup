@@ -91,6 +91,9 @@ connection string in the config; bsgs creates its tables on first start:
 url = postgresql://bsgs:PASSWORD@localhost/bsgs
 ```
 
+(Percent-encode special characters in the password, and since `bsgs.ini` treats `%` specially, write
+each `%` of the result as `%%`: a password of `p@ss` becomes `p%%40ss`.)
+
 ### 4. Run it as a service
 
 ```bash
@@ -270,6 +273,40 @@ time to time.  If `contrib/bsgs.service` changed, copy it over again and run
 
 Keep the operating system patched too.  Running `sudo ./install.sh` again picks up newer releases of
 the Python dependencies within the version ranges pinned in `requirements.txt`.
+
+## Docker
+
+As an alternative to the systemd setup, [`Dockerfile`](Dockerfile) and
+[`docker-compose.yml`](docker-compose.yml) run the server in a container (uwsgi as an unprivileged
+user, read-only root filesystem, no capabilities).  You need Docker with the Compose plugin:
+
+```bash
+git clone https://github.com/Beldex-Coin/social-group-server
+cd social-group-server
+BSGS_BASE_URL=http://social.example.com docker compose up -d --build
+docker compose exec bsgs python -m bsgs --add-room dev --name "Developers"
+docker compose exec bsgs python -m bsgs -L
+```
+
+- The server is published on host port 80 (set `BSGS_PORT` to change it).  To put nginx in front as
+  in 5a, publish `127.0.0.1:4242:4242` instead (edit `ports:` in the compose file) and use
+  `proxy_pass http://127.0.0.1:4242$request_uri;`.
+- Everything that changes (`bsgs.ini`, `bsgs.db`, `key_x25519`, `uploads/`) is in the named volume
+  `bsgs-data`, mounted at `/data`.  `BSGS_BASE_URL` is only used to write `/data/bsgs.ini` on the
+  first start; to change settings later, or to start from the documented sample, copy
+  `bsgs.ini.sample` to `bsgs.ini` next to the compose file, edit it, and enable the commented
+  `./bsgs.ini:/data/bsgs.ini:ro` volume line.  The health check uses `/capabilities`.
+- PostgreSQL: put `POSTGRES_PASSWORD=...` and `BSGS_DB_URL=postgresql://bsgs:...@postgres/bsgs` in
+  a `.env` file next to the compose file and start with `docker compose --profile postgres up -d`.
+- Upgrade: `git pull && docker compose up -d --build`.
+- Backups: see [Backups](#backups) for what matters.  With SQLite, for example:
+
+  ```bash
+  docker compose exec bsgs python -c "import sqlite3; s = sqlite3.connect('/data/bsgs.db'); d = sqlite3.connect('/data/backup.db'); s.backup(d)"
+  docker compose cp bsgs:/data/backup.db .
+  docker compose cp bsgs:/data/key_x25519 .
+  docker compose cp bsgs:/data/uploads .
+  ```
 
 ## Development
 
