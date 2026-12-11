@@ -12,7 +12,7 @@ Do not run bsgs (social group server) as root.  Some inexperienced system admini
 
 Instead, use an existing regular user or, even better, create a new regular user just for BSGS.
 
-Use Python 3.7 or Python 3.8
+Use Python 3.8 or higher
 
 
 

@@ -9,9 +9,11 @@ from nacl.bindings import (
 )
 from Cryptodome.Cipher import AES
 import nacl.utils
+import hmac
 import struct
 import json
 import auth
+import pytest
 
 from nacl.public import PrivateKey
 
@@ -30,8 +32,10 @@ shared_xchacha20_key = blake2b(
     )
 )
 
-# AES-GCM onion requests were implemented using the somewhat weaker shared key of just aB:
-shared_aes_key = crypto_scalarmult(a.encode(), crypto.server_pubkey_bytes)
+# AES-GCM onion requests use the key HMAC-SHA256("BELDEX", aB):
+shared_aes_key = hmac.digest(
+    b'BELDEX', crypto_scalarmult(a.encode(), crypto.server_pubkey_bytes), 'sha256'
+)
 
 
 def build_payload(inner_json, inner_body=None, *, v, enc_type, outer_json_extra={}):
@@ -151,6 +155,23 @@ def test_v3(room, client):
 
     assert room_info['description'] == 'Test suite testing room'
     assert 'moderator' not in room_info
+
+
+@pytest.mark.parametrize("enc_type", ["aes-gcm", "gcm"])
+def test_aes_gcm(room, client, enc_type):
+    # AES-GCM is what the mobile apps use
+    req = {'method': 'GET', 'endpoint': '/room/test-room'}
+
+    r = client.post("/beldex/v3/lsrpc", data=build_payload(req, v=3, enc_type=enc_type))
+    assert r.status_code == 200
+    room_info = decrypt_reply(r.data, v=3, enc_type=enc_type)[0]
+    assert room_info['description'] == 'Test suite testing room'
+
+    r = client.post("/beldex/v4/lsrpc", data=build_payload(req, v=4, enc_type=enc_type))
+    assert r.status_code == 200
+    info, body = decrypt_reply(r.data, v=4, enc_type=enc_type)
+    assert info == {'code': 200, 'headers': {'content-type': 'application/json'}}
+    assert json.loads(body)['description'] == 'Test suite testing room'
 
 
 def test_v3_authenticated(room, mod, client):

@@ -18,7 +18,7 @@ import secrets
 import hmac
 import functools
 
-import pyonionreq
+from . import onionreq
 
 if [int(v) for v in nacl.__version__.split('.')] < [1, 4]:
     raise ImportError("BSGS requires nacl v1.4.0+")
@@ -64,7 +64,7 @@ server_pubkey_hash_bytes = blake2b(server_pubkey_bytes)
 server_pubkey_hex = server_pubkey.encode(HexEncoder).decode('ascii')
 server_pubkey_base64 = server_pubkey.encode(Base64Encoder).decode('ascii')
 
-_junk_parser = pyonionreq.junk.Parser(privkey=_privkey_bytes, pubkey=server_pubkey_bytes)
+_junk_parser = onionreq.Parser(privkey=_privkey_bytes, pubkey=server_pubkey_bytes)
 parse_junk = _junk_parser.parse_junk
 
 
@@ -87,9 +87,9 @@ def server_encrypt(pk, data):
     return nonce + AESGCM(secret).encrypt(nonce, data, None)
 
 
-xed25519_sign = pyonionreq.xed25519.sign
-xed25519_verify = pyonionreq.xed25519.verify
-xed25519_pubkey = pyonionreq.xed25519.pubkey
+xed25519_sign = onionreq.xed25519.sign
+xed25519_verify = onionreq.xed25519.verify
+xed25519_pubkey = onionreq.xed25519.pubkey
 
 # AKA "k" for blinding crypto:
 blinding_factor = sodium.crypto_core_ed25519_scalar_reduce(
