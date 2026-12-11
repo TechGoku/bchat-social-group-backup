@@ -27,6 +27,10 @@ UPLOAD_FILE_MAX_SIZE = 6_000_000
 UPLOAD_FILENAME_BAD = re.compile(r"[^\w+\-.'()@\[\]]+")
 ROOM_ACTIVE_PRUNE_THRESHOLD = 60 * 86400.0  # Seconds, but specified in config file as days
 ROOM_DEFAULT_ACTIVE_THRESHOLD = 7 * 86400.0  # Seconds, but specified in config file as days
+ACTIVITY_WRITE_INTERVAL = 60.0  # Seconds between a process's last-activity writes per user/room
+POLL_CACHE = True  # Whether polls may skip queries when the room's message counter is unchanged
+MODS_CACHE_TTL = 10.0  # Seconds; max staleness of room moderator lists (see docs/performance.md)
+SQLITE_SYNCHRONOUS = 'normal'  # PRAGMA synchronous for sqlite databases in WAL mode
 MESSAGE_HISTORY_PRUNE_THRESHOLD = 30 * 86400.0  # Seconds, but specified in config file as days
 IMPORT_ADJUST_MS = 0
 PROFANITY_FILTER = False
@@ -118,7 +122,12 @@ def load_config():
     # value lambda extracts the value (if None/omitted use str value as-is)
     setting_map = {
         'db': {
-            'url': ('DB_URL', lambda x: x.startswith('sqlite:///') or x.startswith('postgresql'))
+            'url': ('DB_URL', lambda x: x.startswith('sqlite:///') or x.startswith('postgresql')),
+            'sqlite_synchronous': (
+                'SQLITE_SYNCHRONOUS',
+                lambda x: x.lower() in ('off', 'normal', 'full', 'extra'),
+                lambda x: x.lower(),
+            ),
         },
         'crypto': {'key_file': ('KEY_FILE',)},
         'net': {
@@ -148,6 +157,9 @@ def load_config():
         'rooms': {
             'active_threshold': ('ROOM_DEFAULT_ACTIVE_THRESHOLD', None, days_to_seconds),
             'active_prune_threshold': ('ROOM_ACTIVE_PRUNE_THRESHOLD', None, days_to_seconds),
+            'activity_write_interval': ('ACTIVITY_WRITE_INTERVAL', None, float),
+            'poll_cache': bool_opt('POLL_CACHE'),
+            'moderator_cache_ttl': ('MODS_CACHE_TTL', None, float),
         },
         'direct_messages': {'expiry': ('DM_EXPIRY', None, days_to_seconds)},
         'users': {

@@ -485,4 +485,9 @@ CREATE TABLE legacy_token_epochs (
     PRIMARY KEY("user", room)
 );
 
+-- Indexes for hot polling queries (also added to existing databases by migrations/perf_indexes.py):
+CREATE INDEX messages_deleted ON messages(room, seqno) WHERE data IS NULL;
+CREATE INDEX users_moderator ON users(id) WHERE moderator;
+CREATE INDEX inbox_sender ON inbox(sender);
+
 COMMIT;

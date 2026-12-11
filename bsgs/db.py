@@ -258,13 +258,35 @@ def init_engine(*args, **kwargs):
             return
         args = (config.DB_URL,)
 
+    from . import cache
+
+    # Cached values are keyed by database ids, which mean nothing in a different database.
+    cache.clear_all()
+
     exec_opts_args = {}
+    sqlite_file = False
     if args[0].startswith('postgresql'):
         exec_opts_args['isolation_level'] = 'READ COMMITTED'
     else:
         # SQLite's Python code is seriously broken, so we have to force off autocommit mode and turn
         # on driver-level autocommit (which we do below).
         exec_opts_args['autocommit'] = False
+
+        sqlite_file = (
+            args[0].startswith('sqlite:///')
+            and args[0] != 'sqlite:///:memory:'
+            and 'mode=memory' not in args[0]
+            and 'creator' not in kwargs
+        )
+        if sqlite_file and 'poolclass' not in kwargs:
+            # SQLAlchemy < 2.0 defaults to NullPool for sqlite files, which opens (and has sqlite
+            # parse the whole schema for) a new connection on every request.  Pool them instead;
+            # the pool hands each connection to one thread at a time, so the same-thread check is
+            # unnecessary.
+            kwargs['poolclass'] = sqlalchemy.pool.QueuePool
+            kwargs.setdefault('pool_size', 8)
+            kwargs.setdefault('max_overflow', 16)
+            kwargs['connect_args'] = {'check_same_thread': False, **kwargs.get('connect_args', {})}
 
     engine = sqlalchemy.create_engine(*args, **kwargs).execution_options(**exec_opts_args)
     engine_initial_pid = os.getpid()
@@ -289,12 +311,42 @@ def init_engine(*args, **kwargs):
             # Enforce foreign keys.  It is very sad that this is not default.
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            # Per-connection tuning (none of these change query results):
+            # - wait for a competing writer instead of failing with "database is locked"
+            # - 16MB page cache, temp tables in memory, memory-mapped reads
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA cache_size=-16000")
+            cursor.execute("PRAGMA temp_store=MEMORY")
+            cursor.execute("PRAGMA mmap_size=268435456")
+            # In WAL mode `synchronous=NORMAL` skips the fsync on every commit (a crash can lose
+            # the last few commits but cannot corrupt the database).  Outside WAL mode it is not
+            # crash safe, so leave the default there.
+            if cursor.execute("PRAGMA journal_mode").fetchone()[0].lower() == 'wal':
+                cursor.execute(f"PRAGMA synchronous={config.SQLITE_SYNCHRONOUS.upper()}")
             cursor.close()
 
         @sqlalchemy.event.listens_for(engine, "begin")
         def do_begin(conn):
             # emit our own BEGIN
             conn.execute("BEGIN IMMEDIATE")
+
+        if sqlite_file:
+            # New databases are created in WAL mode by schema.sqlite, but databases created some
+            # other way (e.g. by an old import) may still be in rollback-journal mode, where readers
+            # and the writer block each other.  The setting is persistent, so this is a no-op after
+            # the first start.
+            raw = engine.raw_connection()
+            try:
+                cur = raw.cursor()
+                mode = cur.execute("PRAGMA journal_mode").fetchone()[0].lower()
+                if mode != 'wal':
+                    mode = cur.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower()
+                    logging.warning(f"Switched sqlite database to WAL journal mode (now: {mode})")
+                    if mode == 'wal':
+                        cur.execute(f"PRAGMA synchronous={config.SQLITE_SYNCHRONOUS.upper()}")
+                cur.close()
+            finally:
+                raw.close()
 
     else:
         have_returning = True

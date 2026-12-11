@@ -1,4 +1,4 @@
-from .. import config, crypto, db, utils
+from .. import cache, config, crypto, db, utils
 from ..db import query
 from ..omq import send_mule
 from ..web import app
@@ -26,6 +26,10 @@ from typing import Optional, Union, List
 # are carried over from old BSGS).
 rate_limit_size = 5
 rate_limit_interval = 16.0
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 class Room:
@@ -166,6 +170,7 @@ class Room:
         result = query("DELETE FROM rooms WHERE token = :t", t=self.token)
         if result.rowcount != 1:
             raise NoSuchRoom(self.token)
+        cache.forget_room(self.id)
 
     @property
     def info(self):
@@ -572,6 +577,9 @@ class Room:
             if after <= max_old_id:
                 after += offset
 
+        if self._nothing_newer(after=after, sequence=sequence):
+            return msgs
+
         whisper_clause = (
             # For a mod we want to see:
             # - all whisper_mods messsages
@@ -634,6 +642,54 @@ class Room:
             msgs.append(msg)
 
         return msgs
+
+    def _poll_state(self):
+        """
+        Returns (max message id, max deleted-message seqno, message_sequence) for this room, or
+        None if the poll cache is disabled.  The values include whispers and filtered messages, so
+        they are upper bounds for anything any user could be shown.
+
+        Every post, edit and deletion bumps the room's `message_sequence` (database triggers), and
+        that counter was just loaded along with this Room, so a cached state is used only if it was
+        computed for exactly this `message_sequence`: results are never stale, even when the change
+        was made by another process.  Changes made through this process also drop the cached state
+        immediately (see _poll_state_changed) so that a long-lived Room object sees its own writes.
+        """
+        if not config.POLL_CACHE:
+            return None
+        entry = cache.room_poll_state.get(self.id, None)
+        if entry is not None and entry[0] == self.created and entry[1] == self.message_sequence:
+            return entry[2:]
+        state = tuple(
+            query(
+                """
+                SELECT
+                    (SELECT MAX(id) FROM messages WHERE room = :r),
+                    (SELECT MAX(seqno) FROM messages WHERE room = :r AND data IS NULL),
+                    (SELECT message_sequence FROM rooms WHERE id = :r)
+                """,
+                r=self.id,
+            ).first()
+        )
+        cache.room_poll_state.put(self.id, (self.created, self.message_sequence, *state))
+        return state
+
+    def _nothing_newer(self, *, after=None, sequence=None):
+        """
+        Fast path for polls: returns True if the room certainly has no message with an id greater
+        than `after` or a seqno greater than `sequence`, so the caller can skip its query.
+        """
+        if _is_int(after):
+            state = self._poll_state()
+            return state is not None and (state[0] is None or after >= state[0])
+        if _is_int(sequence):
+            state = self._poll_state()
+            return state is not None and sequence >= state[2]
+        return False
+
+    def _poll_state_changed(self):
+        """Drops the cached poll state after a post, edit or deletion in this room."""
+        cache.room_poll_state.invalidate(self.id)
 
     def should_filter(self, user: User, data: bytes):
         """
@@ -781,6 +837,7 @@ class Room:
                 if whisper_to:
                     msg['whisper_to'] = whisper_to.session_id
 
+        self._poll_state_changed()
         send_mule("message_posted", msg['id'])
         return msg
 
@@ -844,6 +901,7 @@ class Room:
                 # If the edit includes new attachments then own them:
                 self._own_files(msg_id, files, user)
 
+        self._poll_state_changed()
         send_mule("message_edited", msg_id)
 
     def delete_posts(self, message_ids: List[int], deleter: User):
@@ -906,6 +964,7 @@ class Room:
                     deleted += ids
                 i += 50
 
+        self._poll_state_changed()
         return deleted
 
     def delete_all_posts(self, poster: User, *, deleter: User):
@@ -965,6 +1024,7 @@ class Room:
             )
             files_removed = result.rowcount
 
+        self._poll_state_changed()
         # FIXME: send `deleted` to mule
 
         app.logger.debug(
@@ -989,16 +1049,11 @@ class Room:
         ([public_mods], [public_admins], [hidden_mods], [hidden_admins])
         """
 
-        visible_clause = "" if self.check_moderator(user) else "AND visible_mod"
+        show_hidden = self.check_moderator(user)
         m, hm, a, ha = [], [], [], []
-        for session_id, visible, admin in query(
-            f"""
-            SELECT session_id, visible_mod, admin FROM room_moderators
-            WHERE room = :r {visible_clause}
-            ORDER BY session_id
-            """,
-            r=self.id,
-        ):
+        for session_id, visible, admin in self._all_mods():
+            if not visible and not show_hidden:
+                continue
             if session_id[0:2] == "ff" and session_id[2:] == crypto.server_pubkey_hex:
                 # Skip the system user which isn't really a moderator/admin account
                 continue
@@ -1006,6 +1061,35 @@ class Room:
             ((a if admin else m) if visible else (ha if admin else hm)).append(session_id)
 
         return m, a, hm, ha
+
+    def _all_mods(self):
+        """
+        Returns (session_id, visible, admin) rows of every room and global mod/admin of this room,
+        ordered by session_id, including hidden ones (get_mods() filters by viewer).
+
+        Cached per process, keyed by the room's `info_updates` counter: adding or removing a mod
+        bumps it (via database triggers) and so is seen immediately.  Changes that do not bump it
+        (toggling only a mod's visibility, or adding/removing a hidden global mod) are seen
+        immediately if made through this process (see the invalidations in set_moderator and
+        remove_moderator) and within `config.MODS_CACHE_TTL` seconds if made through another.
+        """
+        cached = cache.room_mods.get(self.id, config.MODS_CACHE_TTL)
+        if cached is not None and cached[0] == self.info_updates:
+            return cached[1]
+
+        rows = [
+            tuple(r)
+            for r in query(
+                """
+                SELECT session_id, visible_mod, admin FROM room_moderators
+                WHERE room = :r
+                ORDER BY session_id
+                """,
+                r=self.id,
+            )
+        ]
+        cache.room_mods.put(self.id, (self.info_updates, rows))
+        return rows
 
     def get_all_moderators(self):
         """Returns a tuple of lists of all moderators and admins of the room.  This only includes
@@ -1082,6 +1166,8 @@ class Room:
                     f"{added_by} set {u} as {'admin' if admin else 'moderator'} of {self}"
                 )
 
+        cache.room_mods.invalidate(self.id)
+
     def remove_moderator(self, user: User, *, removed_by: User, remove_admin_only: bool = False):
         """
         Remove `user` as a moderator/admin of this room.  Requires admin permission.
@@ -1106,6 +1192,8 @@ class Room:
 
         if user.id in self._perm_cache:
             del self._perm_cache[user.id]
+
+        cache.room_mods.invalidate(self.id)
 
         app.logger.info(f"{removed_by} removed {user} as mod/admin of {self}")
 
@@ -1779,6 +1867,12 @@ def get_accessible_rooms(user: Optional[User] = None):
 
 
 def get_deletions_deprecated(room: Room, since):
+    if since is None or _is_int(since):
+        # Fast path: nothing deleted in this room at all, or nothing since the client's cursor.
+        state = room._poll_state()
+        if state is not None and (state[1] is None or (since is not None and since >= state[1])):
+            return []
+
     if since:
         result = query(
             """
