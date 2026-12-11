@@ -271,6 +271,11 @@ New settings in `bsgs.ini.sample` all have working defaults, but compare it with
 time to time.  If `contrib/bsgs.service` changed, copy it over again and run
 `sudo systemctl daemon-reload` before the restart.
 
+If you customised the web viewer through `[web] template_path` or `static_path`, redo your copies
+from the new `bsgs/templates` and `bsgs/static` when upgrading from a version that still had
+`bsgs/static/protobuf.min.js`: the viewer no longer uses protobuf.js (its Content-Security-Policy now
+forbids `eval` and any external host), so an old copy of the page would show no messages.
+
 Keep the operating system patched too.  Running `sudo ./install.sh` again picks up newer releases of
 the Python dependencies within the version ranges pinned in `requirements.txt`.
 
