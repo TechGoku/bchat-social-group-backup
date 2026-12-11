@@ -655,3 +655,227 @@ def test_filtered_messages_are_per_room(api, rmod, mod2, room, room2, user, prof
 def test_no_filtered_messages_without_filter(api, rmod, room, user):
     room.add_post(user, content('shit'), pad64('x'))
     assert api(rmod).get('/room/test-room/filtered').json == []
+
+
+# --- GET /audit -----------------------------------------------------------------------------------
+
+
+def test_audit_log_of_api_actions(api, gadmin, radmin, rmod, room, room2, user):
+    api(radmin).put('/room/test-room', {'name': 'Renamed'})
+    api(rmod).post(f'/user/{user.session_id}/ban', {'rooms': ['test-room'], 'timeout': 60})
+    api(gadmin).put('/room/room2', {'description': 'Other room'})
+    api(gadmin).post(f'/user/{user.session_id}/ban', {'global': True})
+
+    r = api(gadmin).get('/audit')
+    assert r.status == 200
+    log = r.json
+    assert [e['id'] for e in log] == sorted([e['id'] for e in log], reverse=True)  # newest first
+    assert all(
+        set(e) == {'id', 'at', 'actor', 'source', 'action', 'room', 'target', 'details'}
+        for e in log
+    )
+
+    by_action = {}
+    for e in log:
+        by_action.setdefault(e['action'], []).append(e)
+
+    (rename,) = by_action['room.name']
+    assert rename['actor'] == radmin.session_id and rename['source'] == 'app'
+    assert rename['room'] == 'test-room' and rename['target'] is None
+    assert rename['details'] == {'name': 'Renamed'}
+    assert isinstance(rename['at'], float) and abs(rename['at'] - time.time()) < 60
+
+    (ban,) = by_action['room.ban']
+    assert ban['actor'] == rmod.session_id and ban['target'] == user.session_id
+    assert ban['room'] == 'test-room' and ban['details'] == {'timeout': 60}
+    assert ban['source'] == 'app'
+
+    (gban,) = by_action['global.ban']
+    assert gban['actor'] == gadmin.session_id and gban['target'] == user.session_id
+    assert gban['room'] is None and gban['source'] == 'app'
+
+    # Test setup, outside of any request, is in the log as the system's doing:
+    create = [e for e in by_action['room.create'] if e['room'] == 'test-room'][0]
+    assert create['actor'] is None and create['source'] == 'system' and create['target'] is None
+    assert create['details'] == {'description': 'Test suite testing room', 'name': 'Test room'}
+
+    # The log in the API is the log in the database
+    assert [e['id'] for e in log] == [e['id'] for e in reversed(audit_entries())]
+
+    # Filtering by room
+    r = api(gadmin).get('/audit?room=test-room')
+    assert r.status == 200
+    assert {e['room'] for e in r.json} == {'test-room'}
+    assert {'room.name', 'room.ban', 'room.create'} <= {e['action'] for e in r.json}
+    assert api(gadmin).get('/audit?room=TEST-ROOM').json == r.json
+    assert {e['room'] for e in api(gadmin).get('/audit?room=room2').json} == {'room2'}
+    assert api(gadmin).get('/audit?room=no-such-room').json == []
+
+
+def test_audit_log_room_admin(api, gadmin, radmin, rmod, room, room2, user):
+    api(radmin).put('/room/test-room', {'name': 'Renamed'})
+    api(gadmin).put('/room/room2', {'name': 'Secret doings'})
+    api(gadmin).post(f'/user/{user.session_id}/ban', {'global': True})
+
+    r = api(radmin).get('/audit?room=test-room')
+    assert r.status == 200
+    assert r.json == api(gadmin).get('/audit?room=test-room').json
+    assert r.json[0]['action'] == 'room.name' and r.json[0]['actor'] == radmin.session_id
+    assert {e['room'] for e in r.json} == {'test-room'}  # not room2, not the global ban
+
+    assert api(radmin).get('/audit').status == 400  # which room?
+    assert api(radmin).get('/audit?room=room2').status == 403
+    assert api(radmin).get('/audit?room=no-such-room').status == 403
+    assert api(radmin).get('/audit?room=bad%20token').status == 400
+    assert api(radmin).get('/audit?room=').status == 400
+
+
+def test_audit_log_denied(api, gadmin, gmod, rmod, mod2, radmin, user, room, room2):
+    for who in (user, rmod, gmod, mod2):
+        assert api(who).get('/audit').status == 403
+        assert api(who).get('/audit?room=test-room').status == 403
+        assert api(who).get('/audit?room=room2').status == 403
+        assert api(who).get('/audit?room=no-such-room').status == 403
+    assert api().get('/audit').status == 401
+    assert api().get('/audit?room=test-room').status == 401
+
+
+def test_audit_log_paging(api, gadmin, radmin, room):
+    for i in range(7):
+        api(radmin).put('/room/test-room', {'name': f'Name {i}'})
+    everything = api(gadmin).get('/audit?room=test-room').json
+    assert len(everything) == 9  # + the room's creation and the appointment of its admin
+    assert [e['details'].get('name') for e in everything[:3]] == ['Name 6', 'Name 5', 'Name 4']
+
+    page1 = api(radmin).get('/audit?room=test-room&limit=3').json
+    assert page1 == everything[:3]
+    page2 = api(radmin).get(f'/audit?room=test-room&limit=3&before={page1[-1]["id"]}').json
+    assert page2 == everything[3:6]
+    page3 = api(radmin).get(f'/audit?room=test-room&limit=3&before={page2[-1]["id"]}').json
+    assert page3 == everything[6:]
+    assert api(radmin).get(f'/audit?room=test-room&before={everything[-1]["id"]}').json == []
+
+    assert len(api(gadmin).get('/audit?limit=2').json) == 2
+    assert len(api(gadmin).get('/audit?limit=100000').json) >= 9  # capped, not refused
+    assert len(api(gadmin).get('/audit?limit=0').json) == 1
+    assert api(gadmin).get('/audit?limit=x').status == 400
+    assert api(gadmin).get('/audit?before=x').status == 400
+    assert api(gadmin).get('/audit?before=99999999999999999999999').status == 200
+    assert api(gadmin).get('/audit?before=1').json == []
+
+
+def test_audit_log_of_deleted_room(api, gadmin, radmin, room):
+    api(radmin).put('/room/test-room', {'name': 'Renamed'})
+    assert api(gadmin).delete('/room/test-room').status == 200
+    # The history survives for a global admin; nobody else can ask about a room that is gone
+    log = api(gadmin).get('/audit?room=test-room').json
+    assert [e['action'] for e in log[:2]] == ['room.delete', 'room.name']
+    assert log[0]['actor'] == gadmin.session_id and log[0]['room'] == 'test-room'
+    assert api(radmin).get('/audit?room=test-room').status == 403
+
+
+def test_audit_chain_stays_valid(api, gadmin, radmin, room, user):
+    from bsgs import audit
+
+    api(radmin).put('/room/test-room', {'name': 'Renamed'})
+    api(gadmin).post('/rooms', {'token': 'another', 'name': 'Another'})
+    api(gadmin).delete('/room/another')
+    assert audit.verify()['ok']
+
+
+# --- Permission scoping ---------------------------------------------------------------------------
+
+ROLES = ['anon', 'user', 'mod_other_room', 'room_mod', 'room_admin', 'global_mod', 'global_admin']
+MODS = {'room_mod', 'room_admin', 'global_mod', 'global_admin'}  # who may moderate test-room
+
+NEW_ENDPOINTS = [
+    # (method, path, json body (or function of a counter), roles that are let in)
+    ('GET', '/moderators', None, {'global_mod', 'global_admin'}),
+    ('GET', '/room/test-room/bans', None, MODS),
+    ('GET', '/room/test-room/stats', None, MODS),
+    ('GET', '/room/test-room/filtered', None, MODS),
+    ('PUT', '/room/test-room', {'name': 'Scoped'}, {'room_admin', 'global_admin'}),
+    ('GET', '/audit?room=test-room', None, {'room_admin', 'global_admin'}),
+    ('POST', '/rooms', lambda i: {'token': f'new{i}', 'name': 'New'}, {'global_admin'}),
+    ('DELETE', '/room/test-room', None, {'global_admin'}),
+]
+
+
+@pytest.mark.parametrize('method,path,body,allowed', NEW_ENDPOINTS)
+def test_permission_scoping(
+    api, room, room2, user, mod2, rmod, radmin, gmod, gadmin, method, path, body, allowed
+):
+    users = dict(
+        anon=None,
+        user=user,
+        mod_other_room=mod2,
+        room_mod=rmod,
+        room_admin=radmin,
+        global_mod=gmod,
+        global_admin=gadmin,
+    )
+    for i, role in enumerate(ROLES):  # (global admin is last: DELETE leaves nothing to retry)
+        b = body(i) if callable(body) else body
+        r = api(users[role]).call(method, path, json_body=b)
+        if role in allowed:
+            assert r.status in (200, 201), (role, r)
+        else:
+            assert r.status == (401 if role == 'anon' else 403), (role, r)
+
+
+def test_room_admin_cannot_touch_other_rooms(api, radmin, room, room2, user):
+    a = api(radmin)
+    assert a.put('/room/room2', {'name': 'Hijacked'}).status == 403
+    assert a.get('/room/room2/bans').status == 403
+    assert a.get('/room/room2/stats').status == 403
+    assert a.get('/room/room2/filtered').status == 403
+    assert a.get('/audit?room=room2').status == 403
+    assert a.delete('/room/room2').status == 403
+    assert a.post(f'/user/{user.session_id}/ban', {'rooms': ['room2']}).status == 403
+    assert a.post('/rooms', {'token': 'mine', 'name': 'x'}).status == 403
+    assert api(seed_user(50)).get('/room/room2').json['name'] == 'Room 2'
+
+
+def test_moderator_cannot_do_admin_actions(api, rmod, room, user):
+    a = api(rmod)
+    assert a.put('/room/test-room', {'name': 'x'}).status == 403
+    assert a.delete('/room/test-room').status == 403
+    assert a.post('/rooms', {'token': 'mine', 'name': 'x'}).status == 403
+    assert a.get('/audit?room=test-room').status == 403
+    assert a.get('/moderators').status == 403
+    r = a.post(f'/user/{user.session_id}/moderator', {'rooms': ['test-room'], 'moderator': True})
+    assert r.status == 403
+    assert a.post('/room/test-room/pin/1').status == 403
+    # but they can do their job:
+    assert a.post(f'/user/{user.session_id}/ban', {'rooms': ['test-room']}).status == 200
+    assert a.get('/room/test-room/bans').status == 200
+
+
+def test_global_moderator_is_not_a_global_admin(api, gmod, room, user):
+    a = api(gmod)
+    assert a.post('/rooms', {'token': 'mine', 'name': 'x'}).status == 403
+    assert a.delete('/room/test-room').status == 403
+    assert a.put('/room/test-room', {'name': 'x'}).status == 403
+    assert a.get('/audit').status == 403
+    assert a.get('/moderators').status == 200
+    r = a.post(f'/user/{user.session_id}/moderator', {'global': True, 'moderator': True})
+    assert r.status == 403
+
+
+def test_new_endpoints_need_signed_requests(api, client, room):
+    for method, path in [
+        ('POST', '/rooms'),
+        ('DELETE', '/room/test-room'),
+        ('GET', '/room/test-room/bans'),
+        ('GET', '/room/test-room/stats'),
+        ('GET', '/room/test-room/filtered'),
+        ('GET', '/moderators'),
+        ('GET', '/audit'),
+    ]:
+        assert api().call(method, path).status == 401, (method, path)
+    # An invalid signature is not anonymous access either
+    bad = auth.x_bsgs(SigningKey(bytes([5]) * 32), crypto.server_pubkey, 'GET', '/moderators')
+    sig = bytearray(utils.decode_base64(bad['X-BSGS-Signature']))
+    sig[10] ^= 1
+    bad['X-BSGS-Signature'] = utils.encode_base64(bytes(sig))
+    assert client.get('/moderators', headers=bad).status_code == 401
