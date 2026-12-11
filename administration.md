@@ -1,19 +1,22 @@
 # BSGS administration
 
-Once installed (either via [install-debs.md](deb packages) or [install-uwsgi.md](manually)) BSGS
-requires some configuration on the backend in order to add rooms and initial administrators.  When
-using the deb-based installation the commands are available through the `bsgs` command-line tool.
+Once installed (see [README.md](README.md)) BSGS requires some configuration on the backend in
+order to add rooms and initial administrators.  This is done with the `python -m bsgs` command.
 
-Note: When running from a bchat_social_group project source code directory then you must run `python3
--mbsgs` from the `bchat_social_group` directory instead of the `bsgs` command.
+In this document `bsgs ...` stands for `python -m bsgs ...`, run as the user the server runs as (so
+that the files stay owned by it) from the data directory, where it finds `bsgs.ini` (or set
+`BSGS_CONFIG`).  With the standard installation of the README that is:
 
-The full list of available commands is available by running:
+```bash
+bsgs() { (cd /var/lib/bsgs && sudo -u bsgs /opt/bsgs/venv/bin/python -m bsgs "$@"); }
+```
+
+(In the Docker setup use `docker compose exec bsgs python -m bsgs ...`.)  The full list of
+available commands is available by running:
 
 ```bash
 bsgs --help
 ```
-
-(or `python3 -mbsgs --help` if running from the source code).
 
 We cover a few of the most common options here, to help get you started.
 
