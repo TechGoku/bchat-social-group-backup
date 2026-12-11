@@ -354,3 +354,304 @@ def test_delete_room_leaves_other_methods_routing_alone(api, gadmin, client):
 def test_deleted_room_token_can_be_reused(api, gadmin, room):
     assert api(gadmin).delete('/room/test-room').status == 200
     assert api(gadmin).post('/rooms', {'token': 'test-room', 'name': 'Again'}).status == 201
+
+
+# --- PUT /room/<r> --------------------------------------------------------------------------------
+
+
+def test_update_room_all_fields(api, radmin, room):
+    a = api(radmin)
+    r = a.post('/room/test-room/file', body=b'\x89PNG image bytes')
+    assert r.status == 201
+    file_id = r.json['id']
+
+    r = a.put(
+        '/room/test-room',
+        {
+            'name': 'Renamed',
+            'description': 'New\ndescription',
+            'image': file_id,
+            'default_read': False,
+            'default_accessible': False,
+            'default_write': False,
+            'default_upload': False,
+        },
+    )
+    assert r.status == 200 and r.json == {}
+
+    info = a.get('/room/test-room').json
+    assert info['name'] == 'Renamed'
+    assert info['description'] == 'New\ndescription'
+    assert info['image_id'] == file_id
+    assert [info[k] for k in ('default_read', 'default_accessible', 'default_write')] == [False] * 3
+    assert info['default_upload'] is False
+
+    # ... and back again, one at a time:
+    for k in ('read', 'accessible', 'write', 'upload'):
+        assert a.put('/room/test-room', {'default_' + k: True}).status == 200
+        assert a.get('/room/test-room').json['default_' + k] is True
+
+    # The image is a file of the room, which can be fetched
+    r = a.get(f'/room/test-room/file/{file_id}')
+    assert r.status == 200 and r.data == b'\x89PNG image bytes'
+
+
+def test_update_room_description_can_be_removed(api, radmin, room):
+    assert api(radmin).put('/room/test-room', {'description': None}).status == 200
+    assert 'description' not in api(radmin).get('/room/test-room').json
+    assert api(radmin).put('/room/test-room', {'description': 'back'}).status == 200
+    assert api(radmin).put('/room/test-room', {'description': ''}).status == 200
+    assert 'description' not in api(radmin).get('/room/test-room').json
+
+
+def test_update_room_audited(api, radmin, room):
+    a = api(radmin)
+    file_id = a.post('/room/test-room/file', body=b'img').json['id']
+    r = a.put('/room/test-room', {'name': 'N', 'description': 'D', 'image': file_id})
+    assert r.status == 200
+    assert a.put('/room/test-room', {'default_write': False}).status == 200
+    for action in ('room.name', 'room.description', 'room.image', 'room.default_write'):
+        e = last_audit(action)
+        assert (e['room_token'], e['actor_session_id'], e['source']) == (
+            'test-room',
+            radmin.session_id,
+            'app',
+        )
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        {},
+        {'unknown': 1},
+        {'name': 5},
+        {'name': None},
+        {'description': 5},
+        {'image': 'one'},
+        {'image': None},
+        {'default_read': 'yes'},
+        {'default_write': None, 'default_upload': []},
+    ],
+)
+def test_update_room_invalid(api, radmin, room, body):
+    r = api(radmin).put('/room/test-room', body)
+    assert r.status == 400
+    assert api(radmin).get('/room/test-room').json['name'] == 'Test room'
+
+
+def test_update_room_image_must_be_a_file_of_the_room(api, radmin, gadmin, room, room2):
+    other = api(gadmin).post('/room/room2/file', body=b'other room image').json['id']
+    assert api(radmin).put('/room/test-room', {'image': other}).status == 406
+    assert api(radmin).put('/room/test-room', {'image': 987654}).status == 406
+    # nothing in the failed update (not even the name, given with it) takes effect
+    assert api(radmin).put('/room/test-room', {'name': 'Nope', 'image': other}).status == 406
+    info = api(radmin).get('/room/test-room').json
+    assert info['name'] == 'Test room' and 'image_id' not in info
+
+
+# --- GET /room/<r>/bans ---------------------------------------------------------------------------
+
+
+def test_room_bans(api, radmin, rmod, room, user, user2, banned_user):
+    a = api(radmin)
+    assert a.get('/room/test-room/bans').json == []
+
+    assert a.post(f'/user/{user.session_id}/ban', {'rooms': ['test-room']}).status == 200
+    assert (
+        a.post(f'/user/{user2.session_id}/ban', {'rooms': ['test-room'], 'timeout': 3600}).status
+        == 200
+    )
+    # (`banned_user` is globally banned, not from the room)
+
+    bans = api(rmod).get('/room/test-room/bans')
+    assert bans.status == 200
+    got = {b['session_id']: b for b in bans.json}
+    assert [b['session_id'] for b in bans.json] == sorted([user.session_id, user2.session_id])
+    assert all(set(b) == {'session_id', 'expires'} for b in bans.json)
+    assert got[user.session_id]['expires'] is None
+    assert isinstance(got[user2.session_id]['expires'], float)
+    assert abs(got[user2.session_id]['expires'] - (time.time() + 3600)) < 30
+
+    # A new ban of the same user replaces the timeout
+    assert a.post(f'/user/{user2.session_id}/ban', {'rooms': ['test-room']}).status == 200
+    assert {b['session_id']: b['expires'] for b in a.get('/room/test-room/bans').json} == {
+        user.session_id: None,
+        user2.session_id: None,
+    }
+
+    assert a.post(f'/user/{user.session_id}/unban', {'rooms': ['test-room']}).status == 200
+    assert [b['session_id'] for b in a.get('/room/test-room/bans').json] == [user2.session_id]
+
+
+def test_room_bans_are_per_room(api, gadmin, room, room2, user, user2):
+    assert api(gadmin).post(f'/user/{user.session_id}/ban', {'rooms': ['room2']}).status == 200
+    assert api(gadmin).post(f'/user/{user2.session_id}/ban', {'rooms': ['test-room']}).status == 200
+    assert [b['session_id'] for b in api(gadmin).get('/room/test-room/bans').json] == [
+        user2.session_id
+    ]
+    assert [b['session_id'] for b in api(gadmin).get('/room/room2/bans').json] == [user.session_id]
+
+
+# --- GET /moderators ------------------------------------------------------------------------------
+
+
+def test_global_moderators(api, gadmin, gmod, user, user2):
+    system = SystemUser()
+    vis_admin, hid_admin, vis_mod, hid_mod = (seed_user(n) for n in (20, 21, 22, 23))
+    vis_admin.set_moderator(added_by=system, admin=True, visible=True)
+    hid_admin.set_moderator(added_by=system, admin=True, visible=False)
+    vis_mod.set_moderator(added_by=system, visible=True)
+    hid_mod.set_moderator(added_by=system, visible=False)
+
+    r = api(gmod).get('/moderators')
+    assert r.status == 200
+    assert set(r.json) == {'moderators', 'admins', 'hidden_moderators', 'hidden_admins'}
+    assert r.json['moderators'] == [vis_mod.session_id]
+    assert r.json['admins'] == [vis_admin.session_id]
+    assert r.json['hidden_moderators'] == sorted([hid_mod.session_id, gmod.session_id])
+    assert r.json['hidden_admins'] == sorted([hid_admin.session_id, gadmin.session_id])
+    # the server's system user is not a moderator or admin of anything
+    assert not any(s.startswith('ff') for v in r.json.values() for s in v)
+    assert r.json == api(gadmin).get('/moderators').json
+
+
+def test_global_moderators_follow_changes(api, gadmin, user):
+    assert api(gadmin).get('/moderators').json['moderators'] == []
+    r = api(gadmin).post(f'/user/{user.session_id}/moderator', {'global': True, 'moderator': True})
+    assert r.status == 200
+    assert api(gadmin).get('/moderators').json['hidden_moderators'] == [user.session_id]
+    r = api(gadmin).post(
+        f'/user/{user.session_id}/moderator', {'global': True, 'admin': True, 'visible': True}
+    )
+    assert r.status == 200
+    got = api(gadmin).get('/moderators').json
+    assert got['admins'] == [user.session_id] and got['hidden_moderators'] == []
+    r = api(gadmin).post(f'/user/{user.session_id}/moderator', {'global': True, 'moderator': False})
+    assert r.status == 200
+    assert user.session_id not in str(api(gadmin).get('/moderators').json)
+
+
+# --- GET /room/<r>/stats --------------------------------------------------------------------------
+
+
+def test_room_stats(api, rmod, room, room2, user, user2, mod2, no_rate_limit):
+    def active(u, ago):
+        query(
+            'INSERT INTO room_users (room, "user", last_active) VALUES (:r, :u, :t)',
+            r=room.id,
+            u=u.id,
+            t=time.time() - ago,
+        )
+
+    empty = {
+        'active_users': {'1d': 0, '7d': 0, '30d': 0},
+        'messages': {'count': 0, 'size': 0},
+        'attachments': {'count': 0, 'size': 0},
+    }
+    assert api(rmod).get('/room/test-room/stats').json == empty
+
+    active(user, 3600)
+    active(user2, 3 * 86400)
+    active(rmod, 20 * 86400)
+    active(mod2, 40 * 86400)
+    # activity in another room doesn't count
+    query(
+        'INSERT INTO room_users (room, "user", last_active) VALUES (:r, :u, :t)',
+        r=room2.id,
+        u=mod2.id,
+        t=time.time(),
+    )
+
+    m1, m2 = content('first'), content('second message')
+    room.add_post(user, m1, pad64('sig'))
+    room.add_post(user, m2, pad64('sig'))
+    room2.add_post(mod2, content('elsewhere'), pad64('sig'))
+    room.upload_file(b'a' * 100, user)
+    room.upload_file(b'b' * 23, user2)
+    room2.upload_file(b'c' * 1000, mod2)
+
+    r = api(rmod).get('/room/test-room/stats')
+    assert r.status == 200
+    assert r.json == {
+        'active_users': {'1d': 1, '7d': 2, '30d': 3},
+        'messages': {'count': 2, 'size': len(m1) + len(m2)},
+        'attachments': {'count': 2, 'size': 123},
+    }
+
+    # deleted messages no longer count
+    room.delete_posts([room.get_messages_for(user, recent=True)[0]['id']], deleter=user)
+    assert api(rmod).get('/room/test-room/stats').json['messages'] == {
+        'count': 1,
+        'size': len(m1),
+    }
+
+
+# --- GET /room/<r>/filtered -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def profanity_filter():
+    import better_profanity
+
+    better_profanity.profanity.load_censor_words()
+    with config_override(PROFANITY_FILTER=True, PROFANITY_SILENT=True):
+        yield
+
+
+def test_filtered_messages(api, rmod, radmin, room, user, user2, profanity_filter, no_rate_limit):
+    ok1 = room.add_post(user, content('a perfectly fine message'), pad64('s1'))
+    bad = [
+        room.add_post(user, content('this is shit'), pad64('bad1')),
+        room.add_post(user2, content('what the fuck'), pad64('bad2')),
+    ]
+    ok2 = room.add_post(user2, content('another nice message'), pad64('s2'))
+    bad.append(room.add_post(user, content('bullshit'), pad64('bad3')))
+    # The filter doesn't apply to admins:
+    admin_post = room.add_post(radmin, content('as a admin: shit'), pad64('adm'))
+
+    # What users see doesn't include the quarantined messages ...
+    recent = api(user).get('/room/test-room/messages/recent').json
+    assert [m['id'] for m in recent] == [admin_post['id'], ok2['id'], ok1['id']]
+
+    # ... but moderators can look at them:
+    r = api(rmod).get('/room/test-room/filtered')
+    assert r.status == 200
+    got = r.json
+    assert [m['id'] for m in got] == [m['id'] for m in reversed(bad)]
+    for m, orig in zip(got, reversed(bad)):
+        assert set(m) == {'id', 'session_id', 'posted', 'seqno', 'data', 'signature'}
+        assert m['session_id'] == orig['session_id']
+        assert m['posted'] == orig['posted'] and m['seqno'] == orig['seqno']
+        assert m['data'] == utils.encode_base64(orig['data'])
+        assert m['signature'] == utils.encode_base64(orig['signature'])
+    # same message format as the recent messages:
+    assert set(recent[0]) == set(got[0])
+
+    # paging
+    ids = [m['id'] for m in got]
+    r = api(rmod).get('/room/test-room/filtered?limit=2')
+    assert [m['id'] for m in r.json] == ids[:2]
+    r = api(rmod).get(f'/room/test-room/filtered?before={ids[1]}&limit=2')
+    assert [m['id'] for m in r.json] == ids[2:]
+    assert api(rmod).get(f'/room/test-room/filtered?before={ids[-1]}').json == []
+    assert api(rmod).get('/room/test-room/filtered?limit=0').status == 200
+    assert api(rmod).get('/room/test-room/filtered?limit=1000').status == 200
+    assert api(rmod).get('/room/test-room/filtered?limit=abc').status == 400
+    assert api(rmod).get('/room/test-room/filtered?before=abc').status == 400
+    assert api(rmod).get('/room/test-room/filtered?before=99999999999999999999999').status == 200
+
+    # deleting a quarantined message (the existing endpoint) removes it from the list
+    assert api(radmin).delete(f'/room/test-room/message/{ids[0]}').status == 200
+    assert [m['id'] for m in api(rmod).get('/room/test-room/filtered').json] == ids[1:]
+
+
+def test_filtered_messages_are_per_room(api, rmod, mod2, room, room2, user, profanity_filter):
+    room2.add_post(user, content('shit'), pad64('x'))
+    assert api(rmod).get('/room/test-room/filtered').json == []
+    assert api(rmod).get('/room/room2/filtered').status == 403
+    assert len(api(mod2).get('/room/room2/filtered').json) == 1
+
+
+def test_no_filtered_messages_without_filter(api, rmod, room, user):
+    room.add_post(user, content('shit'), pad64('x'))
+    assert api(rmod).get('/room/test-room/filtered').json == []
