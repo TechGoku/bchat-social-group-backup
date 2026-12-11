@@ -374,7 +374,7 @@ hidden moderators and admins (`hidden_moderators`, `hidden_admins`) for the room
 filename*=UTF-8''my%20file.png`.  Response `201`: `{"id": 7}`.  A file that is not attached to a
 message or the room image within an hour is deleted; set it as the room image with `PUT /room/<room>`
 `{"image": 7}`.  Moderators and admins are not subject to the upload quota.  `403` without permission to
-upload, `413` too large, `429` quota used up.
+upload, `413` if the request is larger than `[limits] max_request_size` (12 MB by default), `429` quota used up.
 
 **`GET /room/<room>/file/<id>`** — the file as the response body (`application/octet-stream`), with `Content-Disposition`
 (the file name), `Date` and `Expires` headers.  `404` if no such file of this room.
