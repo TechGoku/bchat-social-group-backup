@@ -29,7 +29,8 @@ User=bsgs
 Group=bsgs
 WorkingDirectory=/var/lib/bsgs
 ExecStart=/opt/bsgs/venv/bin/uwsgi --ini /opt/bsgs/contrib/uwsgi-bsgs-proxied.ini
-# SIGHUP makes the uwsgi master reload the workers (not the config file's listening sockets).
+# SIGHUP makes uwsgi gracefully restart itself in place, re-reading its ini file, bsgs.ini and the
+# code, so `systemctl reload bsgs` is enough after editing any of them or after an upgrade.
 ExecReload=/bin/kill -HUP $MAINPID
 # uwsgi is configured with die-on-term so this stops it; give workers time to finish requests.
 KillSignal=SIGTERM

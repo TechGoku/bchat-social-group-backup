@@ -1,104 +1,287 @@
-# Social Group Sever 
-## Installation
+# BChat social group server (BSGS)
 
-For most servers we provide and recommend using Ubuntu
-20.04 (or newer), or Debian 11 (or newer).
+A self-hosted group chat server for BChat (Beldex), a fork of the Oxen Project's
+[session-pysogs](https://github.com/oxen-io/session-pysogs).  It is a Python/Flask application run
+by uwsgi, storing its data in SQLite (the default) or PostgreSQL.
 
-# Installation Instructions
+This page covers installing and running a server on a current Linux system.  Related documents:
 
-## Step 0: Do Not Run BSGS (social group server) as root
+- [BSGS administration](administration.md): creating rooms, adding moderators and administrators.
+- [Security notes](docs/security.md): the built-in limits and how to harden a deployment.
+- [Performance notes](docs/performance.md): the tuning settings and uwsgi sizing.
+- [`bsgs.ini.sample`](bsgs.ini.sample): every configuration setting, with its default.
 
-Do not run bsgs (social group server) as root.  Some inexperienced system administrators think it is easier to just run everything as root, without realizing that it is a significant security issue.  Just don't do it.
+## Requirements
 
-Instead, use an existing regular user or, even better, create a new regular user just for BSGS.
+- Linux with systemd and Python 3.12 or newer (Ubuntu 24.04 or later, Debian 13 or later, or any
+  distribution with Python 3.12+).  Ubuntu 22.04 and Debian 12 have too old a Python.
+- A C compiler and the Python headers, because `uwsgi` is compiled when it is installed.
+- A public IP address or, better, a domain name for the server, with TCP port 80 (and 443 if you set
+  up TLS) reachable from the internet.
+- Optional: nginx (to terminate TLS), PostgreSQL (instead of SQLite).
 
-Use Python 3.8 or higher
-
-
-
-## Step 1: Clone the Social group server repo
+On Ubuntu/Debian install the system packages with:
 
 ```bash
-git clone https://github.com/Beldex-Coin/social-group-server 
-cd social-group-server
-```
-## Step 2 : Run the shell to install dependencies
-```
-chmod +x packages.sh
-./packages.sh
+sudo apt update
+sudo apt install git python3 python3-venv python3-dev build-essential
 ```
 
-## Step 3: Edit bsgs.ini 
+## Layout
 
-Edit it to change settings as desired.  At a minimum you must uncomment and set the `base_url`
-setting to your Social Group URL; this can be a domain name or a public ip address.  Using a domain name is
-recommended over a bare IP as it can later be moved to a new host or new ISP, while while a bare IP
-cannot.
+| Path                               | What                                                                    |
+| ---------------------------------- | ----------------------------------------------------------------------- |
+| `/opt/bsgs`                        | the code and its virtualenv (`/opt/bsgs/venv`); owned by root, so read-only to the server |
+| `/var/lib/bsgs`                    | the data: `bsgs.ini`, `bsgs.db`, `key_x25519`, `uploads/`; owned by user `bsgs` |
+| `/etc/systemd/system/bsgs.service` | the service definition                                                  |
 
-For example:
+The server never runs as root and cannot modify its own code.
+
+## Install
+
+### 1. Create a system user
+
+```bash
+sudo useradd --system --user-group --home-dir /var/lib/bsgs --no-create-home \
+    --shell /usr/sbin/nologin bsgs
+```
+
+### 2. Get the code and install it
+
+```bash
+sudo git clone https://github.com/Beldex-Coin/social-group-server /opt/bsgs
+cd /opt/bsgs
+sudo BSGS_BASE_URL=http://social.example.com ./install.sh
+```
+
+Use the address your users will connect to as `BSGS_BASE_URL`: a domain name (recommended, since it
+can move to a new host later) or a public IP; `http://` or, if you set up TLS below, `https://`;
+no trailing slash.
+
+`install.sh` creates a virtualenv in `/opt/bsgs/venv`, installs the dependencies from
+`requirements.txt` (including uwsgi, which takes a minute or two to compile) and the `bsgs` package
+into it, and creates `/var/lib/bsgs` (owned by `bsgs`, mode 0750) containing a default `bsgs.ini`
+copied from `bsgs.ini.sample`.  It prints every step, stops at the first error, and is safe to run
+again: it never overwrites an existing `bsgs.ini`, database, uploads or key.
+
+### 3. Configure
+
+Edit `/var/lib/bsgs/bsgs.ini`.  Everything is optional except `[net] base_url`, which must be the
+address users reach the server at (already set if you passed `BSGS_BASE_URL` above):
 
 ```ini
+[net]
 base_url = http://social.example.com
 ```
-## Step 4: Edit uwsgi-bsgs.ini
-### uwsgi.ini
 
-Edit `uwsgi-bsgs.ini`, change relevant config settings including chdir, uid, gid.  Other settings
-such as http port can also be altered if required.
+The file is only read when the server starts, so after changing it run
+`sudo systemctl restart bsgs`.  `bsgs.ini.sample` documents every setting.  The ones most operators
+look at are `[files] expiry` and `max_size`, `[limits]`, `[net] http_show_index` and
+`http_show_recent`, and the `[rooms]` settings described in [performance](docs/performance.md).
+
+The service runs in `/var/lib/bsgs` and reads the `bsgs.ini` there; the `bsgs.ini` in the source
+tree (`/opt/bsgs/bsgs.ini`) is not used.  To keep the config elsewhere set the `BSGS_CONFIG`
+environment variable (for the service, in a `systemctl edit bsgs` drop-in).
+
+To use PostgreSQL instead of SQLite create an empty database and a user for it, and put the
+connection string in the config; bsgs creates its tables on first start:
 
 ```ini
-chdir = LOCATION_OF_CLONED_DIRECTORY
-uid = USER_RUNNING_BSGS
-gid = USER_RUNNING_BSGS
-http = :UNUSED_PORT
+[db]
+url = postgresql://bsgs:PASSWORD@localhost/bsgs
 ```
 
-Do *not* change the `mount`, `enable-threads`, or `mule` configuration lines.
+### 4. Run it as a service
 
-## Step 5: Run BSGS - (Bchat Social Group Server)
-
-Once configured you can temporarily run Social group server by running the following command while inside the git
-repository base directory:
-
+```bash
+sudo cp /opt/bsgs/contrib/bsgs.service /etc/systemd/system/bsgs.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now bsgs
+systemctl status bsgs
 ```
-uwsgi uwsgi-bsgs.ini
+
+The unit runs uwsgi from the virtualenv as the `bsgs` user in `/var/lib/bsgs`, restarts it if it
+fails, and sandboxes it (`ProtectSystem=strict` with only `/var/lib/bsgs` writable, no home
+directories, no capabilities, a system call filter, no writable-and-executable memory, ...).  uwsgi
+runs the web workers plus one extra process, the "mule", which periodically deletes expired files
+and messages.  See [`contrib/bsgs.service`](contrib/bsgs.service).  (For PostgreSQL on the same
+machine, also uncomment the `After=postgresql.service` line there.)
+
+As shipped uwsgi listens on `127.3.2.1:4242` only, for a reverse proxy.  Check that it is up:
+
+```bash
+curl http://127.3.2.1:4242/capabilities
+# {"capabilities":["bsgs"]}
 ```
-## To Run the Bchat Social Group Server (bsgs) Permentantly 
 
-#### Run the command Inside Tmux 
+Logs go to the journal: `journalctl -u bsgs -f`.  Only errors are logged by default (requests
+deliberately are not, since they can contain user IDs); `[log] level` in `bsgs.ini` changes that, but
+do not leave `DEBUG` on.
 
-## Step 6: Adding rooms, admins
+Now make it reachable from outside with one of the next two sections.
 
-In order to do anything useful you will want to add a room and admins to your BSGS installation
-(unless upgrading: see below).
+### 5a. Behind nginx, with optional TLS (recommended)
 
-To interact with the BSGS database you want to run `python3 -mbsgs --help` from the bchat_social_group
-directory which will give you a description of the available commands to control your BSGS
-installation.
+```bash
+sudo apt install nginx
+```
 
-See [BSGS Administration](administration.md) for details, but note that where that document
-indicates using the `bsgs` command you should instead use `python3 -mbsgs`  from the `social-group-server`
-directory.
+Create `/etc/nginx/sites-available/bsgs` containing the following (with your own `server_name`):
 
-### Step 7: Check web viewer functionality
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name social.example.com;
 
-Navigating to your BSGS URL should display a web viewer of your social group, including any configured
-rooms.  Navigating to the listed rooms will give you the full BSGS URL (and QR code) that is used to
-have a Bchat client connect to the social group.
+    # At least the uwsgi limit-post and [limits] max_request_size (12MB by default)
+    client_max_body_size 16M;
 
+    location / {
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://127.3.2.1:4242$request_uri;
+    }
+}
+```
 
-### Backing up
+and enable it:
 
-It is recommended that you make automatic, regular backups of your PyBSGS data files.  In particular
-you want to regularly back up `bsgs.db` (which contains all the rooms and posts) and the `uploads`
-directory (which contains uploaded files and room images).  You also want to make a one-time backup
-of `key_x25519` (your BSGS private key needed to process BSGS requests).
+```bash
+sudo ln -s /etc/nginx/sites-available/bsgs /etc/nginx/sites-enabled/bsgs
+sudo nginx -t && sudo systemctl reload nginx
+```
 
+(If this is the only site on the server, remove `/etc/nginx/sites-enabled/default` too.)  For HTTPS
+get a certificate, here with [certbot](https://certbot.eff.org/), which also changes the nginx site
+to redirect HTTP to HTTPS and renews the certificate automatically.  Then change `base_url` to the
+`https://` address and restart bsgs:
 
-## Administration
+```bash
+sudo apt install certbot python3-certbot-nginx
+sudo certbot --nginx -d social.example.com
+sudoedit /var/lib/bsgs/bsgs.ini          # [net] base_url = https://social.example.com
+sudo systemctl restart bsgs
+```
 
-For how to administer a running PyBSGS Look into [BSGS Administration](administration.md).
+BChat's onion requests are end-to-end encrypted either way, but anything that reaches the server
+directly (the web viewer, for example) is not, so TLS is recommended.  See
+[docs/security.md](docs/security.md) for rate limiting and other hardening at nginx.
 
+### 5b. Serving directly on port 80 (no proxy)
+
+The simplest setup is to let uwsgi serve plain HTTP on port 80 itself.  Add the drop-in that switches
+the unit to [`contrib/uwsgi-bsgs-standalone.ini`](contrib/uwsgi-bsgs-standalone.ini) and gives the
+service the one capability it needs to bind a low port:
+
+```bash
+sudo install -D -m 0644 /opt/bsgs/contrib/bsgs-port80.conf /etc/systemd/system/bsgs.service.d/port80.conf
+sudo systemctl daemon-reload
+sudo systemctl restart bsgs
+```
+
+This only works if nothing else (nginx, Apache) is listening on port 80, and it cannot do TLS: for
+HTTPS use the nginx setup above instead.
+
+### 6. Add rooms and administrators
+
+A new server has no rooms.  Manage it with `python -m bsgs`, run as the `bsgs` user from the data
+directory: it reads `bsgs.ini` from the current directory, and running it as `bsgs` keeps the files
+it touches owned by `bsgs`.  The service must have been started once so that the database and key
+exist.  A shell function saves typing:
+
+```bash
+bsgs() { (cd /var/lib/bsgs && sudo -u bsgs /opt/bsgs/venv/bin/python -m bsgs "$@"); }
+
+bsgs --add-room dev --name "Developers"
+bsgs --rooms dev --add-moderators BCHATID --admin
+bsgs -L
+```
+
+`bsgs --help` lists every command and [BSGS administration](administration.md) explains them (it
+writes `bsgs ...` for the function above).  The output of `--add-room` and `-L` includes each room's
+URL with the server's public key, for example
+`http://social.example.com/dev?public_key=0ea1f6ee...`: that is what BChat users enter to join.
+
+These changes apply to the running service without a restart (a moderator's visibility may take a
+few seconds to update, see `moderator_cache_ttl` in [performance](docs/performance.md)).
+
+### 7. Check the web viewer
+
+Open your server's address (`http://social.example.com/`) in a browser.  It lists the public rooms;
+each room page shows the join URL, a QR code and (unless `http_show_recent = no`) the latest
+messages.
+
+## Admin API / admin app
+
+Moderation and server administration are also available over HTTP, for building an admin app: see
+[docs/admin-api.md](docs/admin-api.md).
+
+## Backups
+
+Back up regularly:
+
+- The database: `/var/lib/bsgs/bsgs.db` for SQLite or `pg_dump` for PostgreSQL.  Do not just copy
+  the `bsgs.db` file of a running server (it has `-wal` and `-shm` companion files); use SQLite's
+  online backup as below, which is safe while the service runs.
+- `/var/lib/bsgs/uploads/`: uploaded files and room images.
+- `/var/lib/bsgs/key_x25519`: the server's private key, which is its identity.  Without it a restored
+  database is a different server and every client has to rejoin with the new public key.  It never
+  changes, so one copy is enough, but keep it as private as the server itself.
+- `/var/lib/bsgs/bsgs.ini`.
+
+For example, to back up into `/var/backups/bsgs` (run it daily from cron or a systemd timer, and copy
+that directory off the machine):
+
+```bash
+sudo install -d -m 0700 -o bsgs -g bsgs /var/backups/bsgs
+sudo -u bsgs /opt/bsgs/venv/bin/python - <<'EOF'
+import sqlite3
+src = sqlite3.connect('/var/lib/bsgs/bsgs.db')
+dst = sqlite3.connect('/var/backups/bsgs/bsgs.db')
+src.backup(dst)
+dst.close()
+src.close()
+EOF
+sudo rsync -a --delete /var/lib/bsgs/uploads/ /var/backups/bsgs/uploads/
+sudo install -m 0600 /var/lib/bsgs/key_x25519 /var/lib/bsgs/bsgs.ini /var/backups/bsgs/
+```
+
+To restore, stop the service (`sudo systemctl stop bsgs`), put the files back into `/var/lib/bsgs`,
+run `sudo chown -R bsgs:bsgs /var/lib/bsgs`, and start it again.  `bsgs --audit-verify` checks that
+the moderation audit log (which is stored in the database) is intact.
+
+## Upgrading
+
+Back up first, then:
+
+```bash
+cd /opt/bsgs
+sudo git pull
+sudo ./install.sh
+sudo systemctl restart bsgs
+```
+
+`install.sh` is the same script as for the first install: it updates the dependencies and leaves
+your data and `bsgs.ini` alone.  Database upgrades run automatically when the service starts;
+`bsgs --check-upgrades` reports whether any are pending (exit status 5) without starting the server.
+New settings in `bsgs.ini.sample` all have working defaults, but compare it with your `bsgs.ini` from
+time to time.  If `contrib/bsgs.service` changed, copy it over again and run
+`sudo systemctl daemon-reload` before the restart.
+
+Keep the operating system patched too.  Running `sudo ./install.sh` again picks up newer releases of
+the Python dependencies within the version ranges pinned in `requirements.txt`.
+
+## Development
+
+```bash
+python3 -m venv venv
+venv/bin/pip install -r requirements-dev.txt
+venv/bin/python -m pytest -q
+```
+
+Add `--pgsql postgresql://USER:PASSWORD@HOST/DB` to run the tests against PostgreSQL.
+`contrib/loadtest/` holds the load test used for [docs/performance.md](docs/performance.md).
 
 ## Credits
+
 Copyright (c) 2021 The Oxen Project.
