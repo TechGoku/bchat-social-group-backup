@@ -3,7 +3,7 @@ import time
 import pytest
 
 from bsgs import cache, config
-from bsgs.db import query
+from bsgs.db import insert_and_get_pk, query
 from bsgs.model.room import Room, get_deletions_deprecated
 from bsgs.model.user import SystemUser
 from perf_util import statements
@@ -25,17 +25,19 @@ def post(room, user, n, **kwargs):
 
 def insert_raw_message(room, user, *, filtered=False):
     """Inserts a message behind the model's back (as if by another process, or a database tool)"""
-    return query(
+    # insert_and_get_pk uses RETURNING: .lastrowid is meaningless (0) under psycopg2/PostgreSQL.
+    return insert_and_get_pk(
         """
         INSERT INTO messages (room, "user", data, data_size, signature, filtered)
         VALUES (:r, :u, :d, 3, :s, :f)
         """,
+        "id",
         r=room.id,
         u=user.id,
         d=b'raw',
         s=b'\0' * 64,
         f=filtered,
-    ).lastrowid
+    )
 
 
 @pytest.fixture
