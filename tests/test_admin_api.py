@@ -967,3 +967,140 @@ def test_appoint_and_remove_moderators(api, radmin, gadmin, rmod, room, room2, u
     assert ('room.moderator_add', radmin.session_id) in actions
     assert ('room.moderator_remove', radmin.session_id) in actions
     assert ('global.moderator_add', gadmin.session_id) in actions
+
+
+def test_ban_and_unban_in_rooms(api, radmin, rmod, room, room2, user):
+    sid = user.session_id
+    assert api(user).get('/room/test-room/messages/recent').status == 200
+
+    r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room']})
+    assert r.status == 200 and r.json == {}
+    assert api(user).get('/room/test-room/messages/recent').status == 403
+    assert api(user).get('/room/room2/messages/recent').status == 200  # only in test-room
+    assert api(rmod).get(f'/room/test-room/permissions/{sid}').json == {'banned': True}
+
+    r = api(rmod).post(f'/user/{sid}/unban', {'rooms': ['test-room']})
+    assert r.status == 200 and r.json == {}
+    assert api(user).get('/room/test-room/messages/recent').status == 200
+
+    # `*` is every room you moderate; a room you don't moderate can't be included
+    assert api(rmod).post(f'/user/{sid}/ban', {'rooms': ['*']}).status == 200
+    assert api(user).get('/room/test-room/messages/recent').status == 403
+    assert api(user).get('/room/room2/messages/recent').status == 200
+    assert api(rmod).post(f'/user/{sid}/unban', {'rooms': ['test-room', 'room2']}).status == 403
+    assert api(radmin).post(f'/user/{sid}/unban', {'rooms': ['*']}).status == 200
+
+    # timed ban
+    r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room'], 'timeout': 600})
+    assert r.status == 200
+    assert api(user).get('/room/test-room/messages/recent').status == 403
+    assert api(rmod).get(f'/room/test-room/futurePermissions/{sid}').json == [
+        {'at': pytest.approx(time.time() + 600, abs=30), 'banned': False}
+    ]
+
+    assert api(rmod).post(f'/user/{sid}/ban', {}).status == 400
+    r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room'], 'timeout': 'x'})
+    assert r.status == 400
+    assert api(user).post(f'/user/{sid}/ban', {'rooms': ['test-room']}).status == 403
+
+    bans = [e for e in audit_entries('room.ban') if e['source'] == 'app']
+    assert [e['actor_session_id'] for e in bans] == [rmod.session_id] * 3
+    assert [e['target_session_id'] for e in bans] == [sid] * 3
+    assert {e['action'] for e in audit_entries() if e['source'] == 'app'} >= {'room.unban'}
+
+
+def test_global_ban_and_unban(api, gadmin, gmod, rmod, room, user):
+    sid = user.session_id
+    assert api(rmod).post(f'/user/{sid}/ban', {'global': True}).status == 403
+    assert api(gmod).post(f'/user/{sid}/ban', {'global': True}).status == 200
+    assert api(user).get('/room/test-room').status == 403  # banned users are refused entirely
+    assert api(gmod).get('/room/test-room/bans').json == []  # (room bans are separate)
+    assert api(gadmin).post(f'/user/{sid}/unban', {'global': True}).status == 200
+    assert api(user).get('/room/test-room').status == 200
+
+
+def test_user_permissions_and_future_permissions(api, radmin, rmod, room, user):
+    sid = user.session_id
+    perms = f'/room/test-room/permissions/{sid}'
+    future = f'/room/test-room/futurePermissions/{sid}'
+    a = api(rmod)
+
+    assert a.get(perms).json == {}
+    r = a.post(perms, {'write': False, 'upload': False})
+    assert r.json == {'write': False, 'upload': False}
+    assert a.get(perms).json == {'write': False, 'upload': False}
+    assert api(user).get('/room/test-room').json['write'] is False
+    assert a.get('/room/test-room/permissions').json[sid] == {'write': False, 'upload': False}
+
+    r = a.post(future, {'write': True, 'in': 3600})
+    assert r.status == 200
+    assert r.json == [{'at': pytest.approx(time.time() + 3600, abs=30), 'write': True}]
+    assert a.get(future).json == r.json
+    fut_all = a.get('/room/test-room/futurePermissions').json
+    assert fut_all == [dict(r.json[0], session_id=sid)]
+
+    # restoring a default (this also drops the scheduled change; what is left of it is an empty
+    # row that has no effect)
+    assert a.post(perms, {'default_write': True}).json == {'upload': False}
+    assert all('write' not in f for f in a.get(future).json)
+    assert api(user).get('/room/test-room').json['write'] is True
+
+    assert a.post(perms, {'write': True, 'default_write': True}).status == 400
+    assert a.post(future, {'write': True}).status == 400
+    assert a.post(future, {'in': 5}).status == 400
+    assert api(user).get(perms).status == 403
+    assert api(user).post(perms, {'write': True}).status == 403
+    assert api().get(perms).status == 401
+
+
+def test_read_messages_and_moderate_them(api, radmin, rmod, room, user, user2, no_rate_limit):
+    posts = [
+        room.add_post(user if i % 2 else user2, content(f'm{i}'), pad64(f's{i}')) for i in range(6)
+    ]
+    ids = [p['id'] for p in posts]
+
+    a = api(radmin)
+    r = a.get('/room/test-room/messages/recent?limit=4')
+    assert r.status == 200
+    assert [m['id'] for m in r.json] == ids[::-1][:4]
+    assert r.json[0]['data'] == utils.encode_base64(posts[-1]['data'])
+    assert r.json[0]['session_id'] == user.session_id
+
+    r = a.get(f'/room/test-room/messages/before/{ids[3]}')
+    assert [m['id'] for m in r.json] == ids[2::-1]
+
+    # moderators delete any message; the deleted message is gone from reading
+    assert api(rmod).delete(f'/room/test-room/message/{ids[5]}').status == 200
+    assert [m['id'] for m in a.get('/room/test-room/messages/recent').json] == ids[4::-1]
+    assert a.delete(f'/room/test-room/message/{ids[5]}').status == 404
+    assert api(user).delete(f'/room/test-room/message/{ids[0]}').status == 403  # (user2's)
+
+    # delete everything a user ever posted (user posted odd messages: ids[1], ids[3], ...)
+    assert a.delete(f'/room/test-room/all/{user.session_id}').status == 200
+    left = a.get('/room/test-room/messages/recent').json
+    assert [m['id'] for m in left] == [ids[4], ids[2], ids[0]]
+    assert a.delete(f'/room/test-room/all/{user.session_id}').status == 404  # nothing left
+    assert api(user).delete(f'/room/test-room/all/{user2.session_id}').status == 403
+
+    actions = {e['action'] for e in audit_entries() if e['source'] == 'app'}
+    assert {'message.delete', 'message.delete_all'} <= actions
+
+
+def test_pin_and_unpin(api, radmin, rmod, room, user, no_rate_limit):
+    ids = [room.add_post(user, content(f'p{i}'), pad64('s'))['id'] for i in range(3)]
+    a = api(radmin)
+
+    assert api(rmod).post(f'/room/test-room/pin/{ids[0]}').status == 403  # admins only
+    assert a.post(f'/room/test-room/pin/{ids[0]}').json == {}
+    assert a.post(f'/room/test-room/pin/{ids[1]}').status == 200
+    assert a.post(f'/room/test-room/pin/{ids[2]}').status == 200
+    pinned = a.get('/room/test-room').json['pinned_messages']
+    assert [p['id'] for p in pinned] == ids
+    assert all(p['pinned_by'] == radmin.session_id for p in pinned)
+    assert [p['id'] for p in api(user).get('/room/test-room').json['pinned_messages']] == ids
+
+    assert a.post(f'/room/test-room/unpin/{ids[1]}').status == 200
+    assert [p['id'] for p in a.get('/room/test-room').json['pinned_messages']] == [ids[0], ids[2]]
+    assert a.post('/room/test-room/unpin/all').status == 200
+    assert 'pinned_messages' not in a.get('/room/test-room').json
+    assert a.post('/room/test-room/pin/99999').status == 404
