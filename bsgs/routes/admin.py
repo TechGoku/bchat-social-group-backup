@@ -409,6 +409,9 @@ CORS_HEADERS = {
             'X-BSGS-Signature',
         )
     ),
+    # What the web app reads of a file download (the name and size of the file); a browser hides
+    # response headers other than a few basic ones from the page unless they are exposed
+    'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
     'Access-Control-Max-Age': '600',
 }
 

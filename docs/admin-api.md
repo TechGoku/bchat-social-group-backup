@@ -494,8 +494,13 @@ request whose `Origin` header is **exactly** one of these:
   Vary: Origin
   Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS
   Access-Control-Allow-Headers: Content-Type, Content-Disposition, X-BSGS-Pubkey, X-BSGS-Nonce, X-BSGS-Timestamp, X-BSGS-Signature
+  Access-Control-Expose-Headers: Content-Disposition, Content-Length
   Access-Control-Max-Age: 600
   ```
+
+  (`Access-Control-Expose-Headers` is what lets the web app read the `Content-Disposition` (the file
+  name) and `Content-Length` of a file download, `GET /room/<room>/file/<id>`: a browser hides all
+  response headers but a few basic ones from a page of another origin unless the server exposes them.)
 
 The origin is always echoed, never `*`, and `Access-Control-Allow-Credentials` is never sent: requests are
 authorized by their signature, not by cookies.  A request from another origin (or with no

@@ -1155,12 +1155,14 @@ def assert_cors_headers(r, origin):
     assert 'Origin' in [v.strip() for v in r.headers['Vary'].split(',')]
     assert r.headers['Access-Control-Allow-Methods'] == 'GET, POST, PUT, DELETE, OPTIONS'
     assert r.headers['Access-Control-Allow-Headers'] == CORS_ALLOW_HEADERS
+    assert r.headers['Access-Control-Expose-Headers'] == 'Content-Disposition, Content-Length'
     assert r.headers['Access-Control-Max-Age'] == '600'
     assert 'Access-Control-Allow-Credentials' not in r.headers
     assert set(cors_headers(r)) == {
         'access-control-allow-origin',
         'access-control-allow-methods',
         'access-control-allow-headers',
+        'access-control-expose-headers',
         'access-control-max-age',
     }
 
@@ -1215,6 +1217,32 @@ def test_cors_simple_request(client, cors, room, radmin):
     assert r.status_code == 200
     assert_cors_headers(r, OTHER_ORIGIN)  # each origin is echoed as it is, never `*`
     assert client.get('/room/test-room').json['name'] == 'From the web'
+
+
+def test_cors_exposes_download_headers(client, cors, room, radmin):
+    # The web app reads the name and size of a file from the headers of the download response
+    path = '/room/test-room/file'
+    data = b'file data' * 100
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'POST', path, data)
+    h['Content-Disposition'] = "attachment; filename*=UTF-8''my%20file.png"
+    r = client.post(path, data=data, headers={**h, 'Origin': ORIGIN})
+    assert r.status_code == 201
+    assert_cors_headers(r, ORIGIN)
+
+    path = f'/room/test-room/file/{r.json["id"]}'
+    r = client.get(path, headers={'Origin': OTHER_ORIGIN})
+    assert r.status_code == 200 and r.data == data
+    assert_cors_headers(r, OTHER_ORIGIN)
+    exposed = {x.strip().lower() for x in r.headers['Access-Control-Expose-Headers'].split(',')}
+    assert exposed == {'content-disposition', 'content-length'}
+    # (which the response does have, to be read)
+    assert r.headers['Content-Disposition'] == "attachment; filename*=UTF-8''my%20file.png"
+    assert r.headers['Content-Length'] == str(len(data))
+
+    # Nothing is exposed to an origin that is not allowed, nor without one
+    r = client.get(path, headers={'Origin': 'https://evil.example'})
+    assert 'Access-Control-Expose-Headers' not in r.headers
+    assert 'Access-Control-Expose-Headers' not in client.get(path).headers
 
 
 @pytest.mark.parametrize(
