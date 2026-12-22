@@ -1445,7 +1445,7 @@ class Room:
                         """
                         DELETE FROM user_permission_futures
                         WHERE room = :r AND "user" = :u AND
-                            read = NULL AND write = NULL AND upload = NULL
+                            read IS NULL AND write IS NULL AND upload IS NULL
                         """,
                         r=self.id,
                         u=u.id,
