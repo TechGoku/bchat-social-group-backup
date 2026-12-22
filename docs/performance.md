@@ -37,7 +37,62 @@ on this branch makes an idle poll cost a few cheap reads and no write.
 
 ## Measurements
 
-PLACEHOLDER_MEASUREMENTS
+These numbers compare the original code (commit `69bcb80`) with this branch, using
+`contrib/loadtest/loadtest.py` (see [Running the load test](#running-the-load-test)): in-process
+through the Flask test client, SQLite database, Python 3.12.3, Flask 3.1, a laptop with 12 logical
+CPUs that was also running other jobs (so single runs vary by up to about 20%, and an occasional run
+is much slower; each figure is the median of 3 runs, with the range of the 3 in brackets).  The
+database holds 20 rooms with 500 messages each (50 of them deleted), 500 users, 2 visible
+moderators and a hidden admin per room and a hidden global moderator; 100 clients each poll a fixed
+set of 10 rooms (1 for the single-room `messages/since` line), after one unmeasured poll each.
+
+The base commit cannot run on this machine as it is: it needs the native modules `pyonionreq`,
+`oxenmq`, `oxenc` and `qrencode`, which are not installed (this branch has pure-Python
+replacements).  For its runs only, they were replaced by empty stand-in modules in a temporary
+directory on `PYTHONPATH` (the polling paths never call them), and its old generated
+`session_pb2.py` needed `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python` to load under the current
+protobuf library.  Both trees ran the same `loadtest.py` with the same Python.
+
+One process (`--procs 1`, 1000 requests):
+
+| Request | Code | req/s | p50 ms | p95 ms | SELECTs/req | writes/req | new DB connections/req |
+|---|---|---|---|---|---|---|---|
+| `/legacy/compact_poll`, 10 rooms, nothing new | base | 42 (12-50) | 18.9 | 31.7 | 60 | 20 | 1 |
+| | branch | **468** (384-472) | 2.05 | 2.22 | 21 | 0 | 0 |
+| `/legacy/compact_poll`, 10 rooms, 5 new messages in each | base | 40 (13-40) | 23.1 | 34.4 | 60 | 20 | 1 |
+| | branch | **225** (101-235) | 4.21 | 4.82 | 31 | 0 | 0 |
+| `messages/since` of 1 room (in a signed `/sequence`) | base | 68 (66-154) | 10.6 | 29.2 | 4 | 3 | 1 |
+| | branch | **266** (262-340) | 3.36 | 4.31 | 3 | 1 | 0 |
+| `messages/since` of 10 rooms (in a signed `/sequence`) | base | 48 (42-60) | 15.5 | 35.7 | 31 | 12 | 1 |
+| | branch | **189** (183-195) | 5.18 | 5.78 | 21 | 1 | 0 |
+
+Four processes, as with uwsgi `processes = 4` (`--procs 4`, 4000 requests, 10 rooms):
+
+| Request | Code | req/s | p50 ms | p95 ms | SELECTs/req | writes/req |
+|---|---|---|---|---|---|---|
+| `/legacy/compact_poll`, nothing new | base | 51 (19-76) | 38.9 | 240.9 | 60 | 20 |
+| | branch | **1751** (1729-1786) | 2.12 | 2.43 | 21 | 0 |
+| `messages/since` (signed `/sequence`) | base | 143 (34-159) | 17.3 | 64.0 | 31 | 12 |
+| | branch | **884** (844-923) | 4.02 | 5.40 | 21 | 1 |
+
+What these show:
+
+- An idle 10-room poll went from 60 reads and 20 writes to 21 reads and no writes, and from about
+  19 ms to about 2 ms: roughly 10 times the requests per second per process.
+- Before, every poll wrote (user activity, and activity per room) and so took SQLite's single
+  write lock.  Extra processes therefore did not help: four processes were *slower* than one
+  (51 against 42 requests per second, with a p95 of 240 ms as they waited for each other).  Now
+  four processes are about 3.7 times as fast as one.
+- Each request used to open a new SQLite connection (and parse the schema), the "new DB connections"
+  column; they are pooled now.
+- The one write left in a signed (`X-BSGS-*`, the "modern" API) request is recording its nonce for
+  replay protection.  Legacy `Authorization` token requests write nothing when idle.
+- A poll still costs two reads per room (loading the room, which supplies the counters the caches
+  are checked against, and the user's permissions in it) plus one for the user, and one more per
+  room when there is something new to fetch.  Rooms are the multiplier, which is why clients in
+  many rooms cost more; see `compact_poll_max_rooms`.
+
+The pure per-request numbers will differ on your hardware; the statement counts do not.
 
 ## Settings
 
@@ -67,7 +122,62 @@ The shipped uwsgi configs start `processes = 2`, no `threads`, plus the mule (on
 runs the periodic cleanup every 10 seconds and is otherwise idle).  Each worker handles one request
 at a time.
 
-PLACEHOLDER_SIZING
+Measured on this branch with the load test (in-process, SQLite, legacy idle poll of 10 rooms; median
+of 3):
+
+| uwsgi-like processes | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| req/s, nothing new | 395 | 770 | 1255 | 1467 |
+| req/s, 5 new messages per room | 208 | 349 | 564 | 830 |
+
+| threads in one process | 1 | 2 | 4 |
+|---|---|---|---|
+| req/s, nothing new | 395 | 350 | 169 |
+| req/s, 5 new messages per room | 208 | 212 | 152 |
+
+(The machine has 12 logical CPUs, 6 of them real cores, and was shared, so the step from 4 to 8
+processes is partly hyperthreading and partly noise.)  And through a real uwsgi over HTTP
+(`uwsgi-bsgs-proxied.ini` with `processes` set as shown, 32 concurrent client connections on the
+same machine, 10-room idle polls, no errors): 450 requests per second with 1 process, 828 with 2 and
+1273 with 4, so uwsgi and HTTP add little on top of the numbers above.
+
+- **Use processes, not threads.**  The work is Python code under the GIL; more threads gave no gain
+  and at 4 threads cost more than half the throughput.  Leave `threads` unset (as shipped).  (With
+  PostgreSQL on another machine a few threads might hide database latency; measure with
+  `--db postgresql://... --threads N` before relying on it.)
+- **`processes` = the number of CPU cores**, but at least 2 so that one slow request (an upload, a
+  big batch) does not stop every poll.  Throughput grows almost linearly up to the core count; the
+  mule, nginx and the database also need some CPU, so on a small VPS leave a core's worth of slack.
+  More processes than cores only adds memory use.
+- **Memory:** a worker is about 50 MB resident (much of it shared with the uwsgi master, which is
+  about 65 MB, and the mule); the caches add little (a few hundred bytes per room and per active
+  user).  `reload-on-rss = 512` restarts a worker that grows past 512 MB, which should never
+  happen.  Four processes are well under 400 MB.
+- **How many clients?**  An idle client costs one request every poll interval.  The measured
+  rate above is about 450 requests per second per process for a 10-room poll on a fast laptop core;
+  assume half that on a VPS and keep another factor of two in hand for what the load test
+  leaves out: the onion request layer (an X25519 key agreement and AES-GCM per request, in Python),
+  posting, uploads and the mule.  That is about 100 requests per second per process, or, for apps
+  that poll every 5 seconds, roughly **500 clients per process**.  So `processes = 2` is plenty for
+  a community of a thousand, and `processes = 4` on a 4-core machine for a few thousand.  Check with
+  your own numbers: requests per second = clients / poll interval.
+- **SQLite or PostgreSQL?**  Polls no longer write, and four SQLite processes serve 1750 polls per
+  second, so SQLite is enough for thousands of clients.  What still takes SQLite's single write
+  lock is posting, editing, deleting, uploading and each signed request's nonce, one writer at a
+  time, with the other processes waiting (up to the 5 s busy timeout).  Switch to PostgreSQL if
+  posting is heavy, or you want the database on another machine.  Each worker uses one database connection at a time (plus
+  one for the mule), so PostgreSQL's default `max_connections = 100` is plenty.
+- **uwsgi settings that matter for load:** `harakiri = 120` kills a worker stuck for 2 minutes;
+  `max-requests = 10000` restarts each worker gracefully after that many requests (a memory-leak
+  guard, and why you will see workers "respawn" in the log); `buffer-size = 16384` is the largest
+  request header; `limit-post` must stay at or above `[limits] max_request_size`.  uwsgi buffers
+  request bodies (`post-buffering`), and a worker is occupied until an upload has arrived, so a slow
+  client uploading a 6 MB file ties one up for the whole transfer.  nginx in front buffers the
+  whole request first and hands uwsgi a complete one, which is the main reason to prefer it over
+  listening directly on port 80 once you have many users.
+- **When it is slow:** `journalctl -u bsgs` shows uwsgi's harakiri and respawn messages; check
+  the CPU use of the uwsgi processes first (all busy: add processes or cores) and then whether the
+  database file is on a slow or network disk (SQLite needs a local filesystem).
 
 ## Running the load test
 
@@ -91,5 +201,6 @@ worker processes like uwsgi's `processes`, `--threads` runs threads in each.  It
 second, latency percentiles, and SQL statements (reads, writes) and new database connections per
 request.
 
-Compare numbers only between runs on the same machine, with nothing else busy: the shared machine
-used for the numbers above was not quiet, so expect variation of 10% or so.
+Compare numbers only between runs on the same machine, with nothing else busy.  Scale `--requests`
+with `--procs` (about 1000 per process): with few requests per process the start-up cost distorts the
+result.
