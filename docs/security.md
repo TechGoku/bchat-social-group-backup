@@ -123,11 +123,8 @@ authenticated request.
   consider `limit_req` / `limit_conn` zones per client address.  Keep uwsgi bound to a unix socket
   or `127.0.0.1` (the proxied configs do), never to a public address.
 - **Firewall.**  Only the ports nginx serves (80/443) need to be reachable from the internet.  The
-  oxenmq listener (`[net] omq_listen`, default `tcp://*:22028`) accepts curve-encrypted connections
-  from anywhere with basic access; if you do not use it, block the port or disable the listener by
-  setting `omq_listen =` to an empty value.  The internal socket (`omq_internal`, an `ipc://` path)
-  is unauthenticated: keep it on a local path only the server's user can access.  Database ports
-  must not be exposed.
+  server no longer opens any other listener (the old OxenMQ port 22028 is gone; `omq_listen` and
+  `omq_internal` in an old bsgs.ini are ignored with a warning).  Database ports must not be exposed.
 - **uwsgi limits.**  The shipped configs set `master`, `limit-post`, `harakiri`, `max-requests`,
   `reload-on-rss` and disable per-request logging.  If you raise `[limits] max_request_size` or
   `[files] max_size`, raise `limit-post` to match.

@@ -1,9 +1,5 @@
 name: Tests
 
-# NOTE: these jobs only go green once the no-native branch (pure-Python replacements for the
-# pyonionreq/oxenmq/oxenc modules) has been merged.  Until then bsgs still imports those native
-# modules, which cannot be installed from PyPI, so collecting the test suite fails on CI.
-
 on:
   push:
     branches: [master]
