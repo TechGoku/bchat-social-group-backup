@@ -241,7 +241,7 @@ administration app needs.  The body is a JSON object with at least one of:
 {"name": "Dev chat", "image": 7, "default_write": false}
 ```
 
-Response `200` and `{}`.  Errors: `400` if there is nothing to update or a value has the wrong type, `403` not a
+Response `200` and `{}`.  Errors: `400` if the body is not a JSON object, there is nothing to update or a value has the wrong type, `403` not a
 room admin, `406` the `image` is not a file of this room.  An update with an invalid field changes nothing.  Each changed setting is audited
 (`room.name`, `room.description`, `room.image`, `room.default_read`, ...).  The change shows up in
 `GET /room/<room>` (and `info_updates` goes up).

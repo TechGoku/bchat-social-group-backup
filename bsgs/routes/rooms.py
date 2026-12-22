@@ -208,6 +208,9 @@ def update_room(room):
 
     # Error status codes
 
+    - 400 Bad Request — if the body is not a JSON object, or a given field has the wrong type, or
+      there is no field to update.
+
     - 403 Forbidden — if the invoking user does not have administrator access to the room.
 
     - 406 Not Acceptable — if the given data is not acceptable.  Currently this response occurs if a
@@ -215,6 +218,9 @@ def update_room(room):
     """
 
     req = utils.request_json()
+    if not isinstance(req, dict):
+        app.logger.warning(f"Room update: expected a JSON object body, not {type(req)}")
+        abort(http.BAD_REQUEST)
 
     with db.transaction():
         did = False

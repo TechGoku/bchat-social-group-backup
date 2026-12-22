@@ -1,10 +1,11 @@
+import pytest
 import time
 from bsgs.model.room import Room
 from bsgs.model.file import File
 from bsgs import utils, crypto
 import bsgs.config
 from util import pad64, from_now, config_override
-from auth import x_bsgs
+from auth import x_bsgs, x_bsgs_for
 from request import bsgs_get, bsgs_post, bsgs_put, bsgs_post_raw, bsgs_delete
 import json
 from util import blinded_id_prefix_xfail
@@ -365,6 +366,32 @@ def test_updates(client, room, user, user2, mod, admin, global_mod, global_admin
 
     assert bsgs_get(client, url_room, user).json == expect_room
     assert bsgs_get(client, url_room, mod).json == {**expect_room, **expect_mod}
+
+
+@pytest.mark.parametrize(
+    'body,ctype',
+    [
+        (b'name=New+name', 'application/octet-stream'),
+        (b'{"name": "New name"}', 'text/plain'),
+        (b'{"name": "New name"}', None),
+        (b'not json at all', 'text/plain'),
+        (b'', None),
+        (b'', 'application/json'),
+        (b'{"name": ', 'application/json'),
+        (b'null', 'application/json'),
+        (b'["name", "New name"]', 'application/json'),
+        (b'"name"', 'application/json'),
+        (b'42', 'application/json'),
+    ],
+)
+def test_update_room_body_not_json_object(client, room, admin, body, ctype):
+    # The body of a room update has to be a JSON object: anything else is the client's mistake (400)
+    url_room = f'/room/{room.token}'
+    r = client.put(
+        url_room, data=body, content_type=ctype, headers=x_bsgs_for(admin, 'PUT', url_room, body)
+    )
+    assert r.status_code == 400
+    assert bsgs_get(client, url_room, admin).json['name'] == 'Test room'
 
 
 def test_polling(client, room, user, user2, mod, admin, global_mod, global_admin):
