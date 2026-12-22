@@ -342,13 +342,30 @@ def test_delete_room(api, gadmin, room, room2, user):
     assert api(seed_user(9)).delete('/room/never-existed').status == 403
 
 
-def test_delete_room_leaves_other_methods_routing_alone(api, gadmin, client):
-    # DELETE /room/<token> has its own URL converter, which must not change what the other methods
-    # of /room/<token> say for a room that does not exist: 404 for GET, and the pre-existing 405
-    # for PUT.
-    assert api(gadmin).get('/room/never-existed').status == 404
-    assert api(gadmin).put('/room/never-existed', {'name': 'x'}).status == 405
+def test_room_token_routing_for_unknown_room(api, gadmin, user):
+    # GET (and the rest of /room/<token>/...) is 404 for a room that does not exist; so are PUT
+    # and DELETE, whatever the user, which have their own URL converter to get that.
+    for u in (None, user, gadmin):
+        assert api(u).get('/room/never-existed').status == 404
+        assert api(u).put('/room/never-existed', {'name': 'x'}).status == 404
+        assert api(u).put('/room/never-existed', body=b'not json').status == 404
+    assert api(gadmin).delete('/room/never-existed').status == 404
+    assert api(gadmin).get('/room/never-existed/bans').status == 404
+    # Other methods of the URL are as they were:
+    assert api(gadmin).post('/room/never-existed', {'name': 'x'}).status == 405
     assert api(gadmin).get('/rooms').status == 200
+
+
+def test_put_room_existing_room_permissions(api, gadmin, radmin, rmod, room, room2):
+    # A room that exists is still checked as before: 401, 403, and the room admin may update
+    # only their room.
+    assert api().put('/room/test-room', {'name': 'x'}).status == 401
+    assert api(rmod).put('/room/test-room', {'name': 'x'}).status == 403
+    assert api(radmin).put('/room/room2', {'name': 'x'}).status == 403
+    assert api(radmin).put('/room/test-room', {'name': 'x'}).status == 200
+    assert api(gadmin).put('/room/ROOM2', {'name': 'y'}).status == 200  # tokens ignore case
+    assert api().get('/room/test-room').json['name'] == 'x'
+    assert api().get('/room/room2').json['name'] == 'y'
 
 
 def test_deleted_room_token_can_be_reused(api, gadmin, room):
@@ -950,8 +967,11 @@ def test_appoint_and_remove_moderators(api, radmin, gadmin, rmod, room, room2, u
     assert appoint(radmin, user2.session_id, rooms=['room2'], moderator=True) == 403
     assert appoint(rmod, sid, rooms=['test-room'], moderator=True) == 403
     assert appoint(radmin, sid, **{'global': True, 'moderator': True}) == 403
-    # (a room that doesn't exist is one you are not an admin of)
-    assert appoint(radmin, sid, rooms=['no-such-room'], moderator=True) == 403
+    # a room that doesn't exist is a 404
+    assert appoint(radmin, sid, rooms=['no-such-room'], moderator=True) == 404
+    assert appoint(radmin, sid, rooms=['test-room', 'no-such-room'], moderator=True) == 404
+    assert appoint(rmod, sid, rooms=['no-such-room'], moderator=True) == 404
+    assert appoint(gadmin, sid, rooms=['no-such-room'], moderator=True) == 404
     assert appoint(radmin, sid, rooms=['test-room']) == 400
 
     # global admins can appoint anywhere, and global moderators
@@ -986,6 +1006,12 @@ def test_ban_and_unban_in_rooms(api, radmin, rmod, room, room2, user):
     assert api(user).get('/room/room2/messages/recent').status == 200
     assert api(rmod).post(f'/user/{sid}/unban', {'rooms': ['test-room', 'room2']}).status == 403
     assert api(radmin).post(f'/user/{sid}/unban', {'rooms': ['*']}).status == 200
+    # a room that does not exist is a 404 (and then nothing is done in the other rooms)
+    assert api(rmod).post(f'/user/{sid}/ban', {'rooms': ['no-such-room']}).status == 404
+    r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room', 'no-such-room']})
+    assert r.status == 404
+    assert api(rmod).post(f'/user/{sid}/unban', {'rooms': ['no-such-room']}).status == 404
+    assert api(user).get('/room/test-room/messages/recent').status == 200
 
     # timed ban
     r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room'], 'timeout': 600})
@@ -1129,12 +1155,14 @@ def assert_cors_headers(r, origin):
     assert 'Origin' in [v.strip() for v in r.headers['Vary'].split(',')]
     assert r.headers['Access-Control-Allow-Methods'] == 'GET, POST, PUT, DELETE, OPTIONS'
     assert r.headers['Access-Control-Allow-Headers'] == CORS_ALLOW_HEADERS
+    assert r.headers['Access-Control-Expose-Headers'] == 'Content-Disposition, Content-Length'
     assert r.headers['Access-Control-Max-Age'] == '600'
     assert 'Access-Control-Allow-Credentials' not in r.headers
     assert set(cors_headers(r)) == {
         'access-control-allow-origin',
         'access-control-allow-methods',
         'access-control-allow-headers',
+        'access-control-expose-headers',
         'access-control-max-age',
     }
 
@@ -1191,13 +1219,39 @@ def test_cors_simple_request(client, cors, room, radmin):
     assert client.get('/room/test-room').json['name'] == 'From the web'
 
 
+def test_cors_exposes_download_headers(client, cors, room, radmin):
+    # The web app reads the name and size of a file from the headers of the download response
+    path = '/room/test-room/file'
+    data = b'file data' * 100
+    h = auth.x_bsgs(radmin.ed_key, crypto.server_pubkey, 'POST', path, data)
+    h['Content-Disposition'] = "attachment; filename*=UTF-8''my%20file.png"
+    r = client.post(path, data=data, headers={**h, 'Origin': ORIGIN})
+    assert r.status_code == 201
+    assert_cors_headers(r, ORIGIN)
+
+    path = f'/room/test-room/file/{r.json["id"]}'
+    r = client.get(path, headers={'Origin': OTHER_ORIGIN})
+    assert r.status_code == 200 and r.data == data
+    assert_cors_headers(r, OTHER_ORIGIN)
+    exposed = {x.strip().lower() for x in r.headers['Access-Control-Expose-Headers'].split(',')}
+    assert exposed == {'content-disposition', 'content-length'}
+    # (which the response does have, to be read)
+    assert r.headers['Content-Disposition'] == "attachment; filename*=UTF-8''my%20file.png"
+    assert r.headers['Content-Length'] == str(len(data))
+
+    # Nothing is exposed to an origin that is not allowed, nor without one
+    r = client.get(path, headers={'Origin': 'https://evil.example'})
+    assert 'Access-Control-Expose-Headers' not in r.headers
+    assert 'Access-Control-Expose-Headers' not in client.get(path).headers
+
+
 @pytest.mark.parametrize(
     'method,path,status',
     [
         ('GET', '/moderators', 401),
         ('GET', '/no/such/path', 404),
         ('GET', '/room/no-such-room', 404),
-        ('PUT', '/room/no-such-room', 405),
+        ('PUT', '/room/no-such-room', 404),
         ('POST', '/rooms', 401),
         ('GET', '/room/test-room/bans', 401),
     ],

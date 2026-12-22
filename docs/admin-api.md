@@ -168,9 +168,11 @@ document works the same in both; only the status code is `code` instead of the H
   rate limited, `413` request too large.
 - Permission checks come before existence checks, except in the URL: for the endpoints with
   `/room/<room>` in the path, a room that does not exist is `404` before anything else is checked
-  (this applies to everyone, signed or not).  The exception is `PUT /room/<room>` and `DELETE
+  (this applies to everyone, signed or not).  The exception is `PUT` and `DELETE
   /room/<room>/message/<id>` on a room that does not exist, which are `405 Method Not Allowed` (an
-  artifact of URL routing that predates the administration API).
+  artifact of URL routing that predates the administration API).  Also, a token in the `rooms` of
+  the moderator, ban and unban requests that is not a room is `404`, whatever the caller's
+  permissions in the other rooms listed.
 - Moderator and admin permissions of a room also come from the global ones: a global moderator
   moderates every room, a global admin administers every room.
 
@@ -241,8 +243,8 @@ administration app needs.  The body is a JSON object with at least one of:
 {"name": "Dev chat", "image": 7, "default_write": false}
 ```
 
-Response `200` and `{}`.  Errors: `400` if there is nothing to update or a value has the wrong type, `403` not a
-room admin, `406` the `image` is not a file of this room.  An update with an invalid field changes nothing.  Each changed setting is audited
+Response `200` and `{}`.  Errors: `400` if the body is not a JSON object, there is nothing to update or a value has the wrong type, `403` not a
+room admin, `404` there is no such room (checked first, for everyone), `406` the `image` is not a file of this room.  An update with an invalid field changes nothing.  Each changed setting is audited
 (`room.name`, `room.description`, `room.image`, `room.default_read`, ...).  The change shows up in
 `GET /room/<room>` (and `info_updates` goes up).
 
@@ -393,8 +395,8 @@ upload, `413` if the request is larger than `[limits] max_request_size` (12 MB b
   demotes an admin to moderator), omitted/`null` leaves alone; at least one is required; `admin: true` with `moderator: false` is `400`.
 - `visible` — whether the moderator is shown to everybody; default `true` for rooms, `false` for global.
 
-Response `200` and `{}`.  The caller must be an **admin of every room listed** (otherwise `403`, including
-for rooms that don't exist), and a global admin to use `global`.  `400` for an invalid combination.  Audited as
+Response `200` and `{}`.  The caller must be an **admin of every room listed** (otherwise `403`), and a global admin to use `global`.
+`404` if a room does not exist.  `400` for an invalid combination.  Audited as
 `room.moderator_add`, `room.moderator_remove`, `global.moderator_add`, `global.moderator_remove`.
 
 ### Bans
@@ -403,9 +405,9 @@ for rooms that don't exist), and a global admin to use `global`.  `400` for an i
 `rooms` can be `["*"]` (all rooms the caller moderates); `timeout` (seconds, optional) makes the ban end by itself (a repeated
 call replaces the previous timeout).  The caller must be a **moderator of every room listed** — or a global moderator for `global`, which
 bans the user from the whole server.  Moderators and admins can only be banned by admins of the room, and global moderators not at all.  Response `200` `{}`;
-`400`, `403`.  Audited as `room.ban`, `global.ban`.  List the bans with `GET /room/<room>/bans`.
+`400`, `403`, `404` if a room does not exist.  Audited as `room.ban`, `global.ban`.  List the bans with `GET /room/<room>/bans`.
 
-**`POST /user/<session_id>/unban`** — body `{"rooms": ["dev-chat"]}` (or `["*"]`, or `{"global": true}`); same permissions.  Response `200` `{}`.
+**`POST /user/<session_id>/unban`** — body `{"rooms": ["dev-chat"]}` (or `["*"]`, or `{"global": true}`); same permissions and errors.  Response `200` `{}`.
 
 ### Permissions
 
@@ -492,8 +494,13 @@ request whose `Origin` header is **exactly** one of these:
   Vary: Origin
   Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS
   Access-Control-Allow-Headers: Content-Type, Content-Disposition, X-BSGS-Pubkey, X-BSGS-Nonce, X-BSGS-Timestamp, X-BSGS-Signature
+  Access-Control-Expose-Headers: Content-Disposition, Content-Length
   Access-Control-Max-Age: 600
   ```
+
+  (`Access-Control-Expose-Headers` is what lets the web app read the `Content-Disposition` (the file
+  name) and `Content-Length` of a file download, `GET /room/<room>/file/<id>`: a browser hides all
+  response headers but a few basic ones from a page of another origin unless the server exposes them.)
 
 The origin is always echoed, never `*`, and `Access-Control-Allow-Credentials` is never sent: requests are
 authorized by their signature, not by cookies.  A request from another origin (or with no

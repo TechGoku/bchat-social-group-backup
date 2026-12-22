@@ -4,6 +4,7 @@ import bsgs.model.exc as exc
 from bsgs.model.room import Room, get_rooms
 from bsgs.model.file import File
 from bsgs import config
+from bsgs.db import query
 from util import pad64, from_now
 
 
@@ -627,3 +628,35 @@ def test_active_users(room, user, user2):
 
     assert room.active_users == 2
     assert room.active_users_last(1) == 2
+
+
+def test_clear_future_permissions(room, user, user2, mod):
+    def futures(u):
+        return [
+            tuple(r)
+            for r in query(
+                'SELECT read, write, upload FROM user_permission_futures '
+                'WHERE room = :r AND "user" = :u ORDER BY at',
+                r=room.id,
+                u=u.id,
+            )
+        ]
+
+    room.add_future_permission(user, at=1e10, mod=mod, write=True)
+    room.add_future_permission(user, at=2e10, mod=mod, read=False, upload=True)
+    room.add_future_permission(user2, at=1e10, mod=mod, write=True)
+
+    # Clearing a flag removes the scheduled row that only changed it (rather than leaving an empty
+    # row that changes nothing), and keeps the flags that were not asked for:
+    room.clear_future_permissions(user, mod=mod, write=True)
+    assert futures(user) == [(False, None, True)]
+
+    room.clear_future_permissions(user, mod=mod, read=True)
+    assert futures(user) == [(None, None, True)]
+
+    room.clear_future_permissions(user, mod=mod, upload=True)
+    assert futures(user) == []
+
+    # and only for the given user:
+    assert futures(user2) == [(None, True, None)]
+    assert query('SELECT COUNT(*) FROM user_permission_futures').first()[0] == 1

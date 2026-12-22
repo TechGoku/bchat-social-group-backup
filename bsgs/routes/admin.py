@@ -3,7 +3,6 @@ from ..db import query
 from ..model import room as mroom, user as muser, exc
 from ..web import app
 from . import auth
-from .converters import RoomTokenConverter
 from .rooms import BAD_DESCRIPTION_CHARS, BAD_NAME_CHARS, get_room_info
 
 from flask import abort, g, jsonify, request, Blueprint, Response
@@ -106,22 +105,6 @@ def create_room():
     resp = jsonify(get_room_info(room))
     resp.status_code = http.CREATED
     return resp
-
-
-class AnyRoomTokenConverter(RoomTokenConverter):
-    """
-    A room token, as for `<Room:room>`, but handed to the view as the plain token even if there is
-    no such room.  (With `<Room:room>`, a PUT or DELETE for a room that does not exist is answered
-    405 instead of 404, because werkzeug reports the methods of the other `/room/<Room:room>` rules.
-    The regex, and so the routing state, is the same as that of `Room`, so GET and PUT are as
-    before.)
-    """
-
-    def to_python(self, value):
-        return value
-
-
-app.url_map.converters['RoomToken'] = AnyRoomTokenConverter
 
 
 @admin.delete("/room/<RoomToken:token>")
@@ -426,6 +409,9 @@ CORS_HEADERS = {
             'X-BSGS-Signature',
         )
     ),
+    # What the web app reads of a file download (the name and size of the file); a browser hides
+    # response headers other than a few basic ones from the page unless they are exposed
+    'Access-Control-Expose-Headers': 'Content-Disposition, Content-Length',
     'Access-Control-Max-Age': '600',
 }
 

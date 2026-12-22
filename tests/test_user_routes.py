@@ -1,4 +1,6 @@
+import pytest
 from bsgs import db, utils
+from bsgs.model.room import Room
 from request import bsgs_get, bsgs_post
 from util import pad64
 import time
@@ -693,3 +695,55 @@ def test_ban_timeouts(client, room, room2, user, mod, global_mod):
 
     r = bsgs_post(client, "/room/test-room/message", post, user)
     assert r.status_code == 201
+
+
+@pytest.mark.parametrize(
+    'endpoint,extra', [('moderator', {'moderator': True}), ('ban', {}), ('unban', {})]
+)
+def test_unknown_rooms(
+    client, room, room2, user, user2, mod, admin, global_mod, global_admin, endpoint, extra
+):
+    # A room that does not exist is a 404 (as the documentation of these endpoints says), not a 403
+    # as for a room that exists but that the user has no permission in.
+    hidden = Room.create('hidden', name='Hidden', description='Secret room')
+    hidden.default_accessible = False
+    hidden.default_read = False
+    hidden.default_write = False
+    hidden.default_upload = False
+
+    def status(rooms, who):
+        url = f'/user/{user2.session_id}/{endpoint}'
+        return bsgs_post(client, url, {'rooms': rooms, **extra}, who).status_code
+
+    def perms():
+        return [tuple(r) for r in db.query('SELECT * FROM user_permissions ORDER BY room, "user"')]
+
+    before = perms()
+
+    # The unknown room is a 404 for everyone, whether or not they have permissions elsewhere
+    for who in (user, mod, admin, global_mod, global_admin):
+        assert status(['no-such-room'], who) == 404
+        assert status(['no-such-room', 'test-room'], who) == 404
+        assert status(['test-room', 'no-such-room'], who) == 404
+        assert status(['room2', 'no-such-room', 'test-room'], who) == 404
+        assert status(['No-Such-Room'], who) == 404
+
+    # Rooms that exist are 403 when the user has no permission (in all of them):
+    assert status(['test-room'], user) == 403
+    assert status(['TEST-room'], user) == 403
+    assert status(['room2'], mod) == 403
+    assert status(['room2'], admin) == 403
+    assert status(['test-room', 'room2'], admin) == 403
+    assert status(['room2', 'test-room'], admin) == 403
+
+    assert status(['hidden'], user) == 403
+    assert status(['hidden'], admin) == 403
+    assert status(['hidden', 'test-room'], admin) == 403
+    assert status(['hidden', 'no-such-room'], admin) == 404
+
+    # None of the failed requests did anything
+    assert perms() == before
+
+    # The same requests are fine when the room exists and the user may do it
+    assert status(['test-room'], admin) == 200
+    assert status(['hidden'], global_admin) == 200
