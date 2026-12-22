@@ -967,8 +967,11 @@ def test_appoint_and_remove_moderators(api, radmin, gadmin, rmod, room, room2, u
     assert appoint(radmin, user2.session_id, rooms=['room2'], moderator=True) == 403
     assert appoint(rmod, sid, rooms=['test-room'], moderator=True) == 403
     assert appoint(radmin, sid, **{'global': True, 'moderator': True}) == 403
-    # (a room that doesn't exist is one you are not an admin of)
-    assert appoint(radmin, sid, rooms=['no-such-room'], moderator=True) == 403
+    # a room that doesn't exist is a 404
+    assert appoint(radmin, sid, rooms=['no-such-room'], moderator=True) == 404
+    assert appoint(radmin, sid, rooms=['test-room', 'no-such-room'], moderator=True) == 404
+    assert appoint(rmod, sid, rooms=['no-such-room'], moderator=True) == 404
+    assert appoint(gadmin, sid, rooms=['no-such-room'], moderator=True) == 404
     assert appoint(radmin, sid, rooms=['test-room']) == 400
 
     # global admins can appoint anywhere, and global moderators
@@ -1003,6 +1006,12 @@ def test_ban_and_unban_in_rooms(api, radmin, rmod, room, room2, user):
     assert api(user).get('/room/room2/messages/recent').status == 200
     assert api(rmod).post(f'/user/{sid}/unban', {'rooms': ['test-room', 'room2']}).status == 403
     assert api(radmin).post(f'/user/{sid}/unban', {'rooms': ['*']}).status == 200
+    # a room that does not exist is a 404 (and then nothing is done in the other rooms)
+    assert api(rmod).post(f'/user/{sid}/ban', {'rooms': ['no-such-room']}).status == 404
+    r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room', 'no-such-room']})
+    assert r.status == 404
+    assert api(rmod).post(f'/user/{sid}/unban', {'rooms': ['no-such-room']}).status == 404
+    assert api(user).get('/room/test-room/messages/recent').status == 200
 
     # timed ban
     r = api(rmod).post(f'/user/{sid}/ban', {'rooms': ['test-room'], 'timeout': 600})

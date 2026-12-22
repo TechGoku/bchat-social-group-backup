@@ -62,6 +62,10 @@ def extract_rooms_or_global(req, admin=True):
 
         if room_tokens:
             if len(rooms) != len(room_tokens):
+                # Some room is not one that the user has the permission in; but 404 if it is
+                # because there is no such room (the Room constructor raises that), not 403.
+                for token in room_tokens:
+                    mroom.Room(token=token)
                 abort(http.FORBIDDEN)
         elif not rooms:
             abort(http.FORBIDDEN)

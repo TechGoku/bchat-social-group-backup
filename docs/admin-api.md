@@ -170,7 +170,9 @@ document works the same in both; only the status code is `code` instead of the H
   `/room/<room>` in the path, a room that does not exist is `404` before anything else is checked
   (this applies to everyone, signed or not).  The exception is `PUT` and `DELETE
   /room/<room>/message/<id>` on a room that does not exist, which are `405 Method Not Allowed` (an
-  artifact of URL routing that predates the administration API).
+  artifact of URL routing that predates the administration API).  Also, a token in the `rooms` of
+  the moderator, ban and unban requests that is not a room is `404`, whatever the caller's
+  permissions in the other rooms listed.
 - Moderator and admin permissions of a room also come from the global ones: a global moderator
   moderates every room, a global admin administers every room.
 
@@ -393,8 +395,8 @@ upload, `413` if the request is larger than `[limits] max_request_size` (12 MB b
   demotes an admin to moderator), omitted/`null` leaves alone; at least one is required; `admin: true` with `moderator: false` is `400`.
 - `visible` — whether the moderator is shown to everybody; default `true` for rooms, `false` for global.
 
-Response `200` and `{}`.  The caller must be an **admin of every room listed** (otherwise `403`, including
-for rooms that don't exist), and a global admin to use `global`.  `400` for an invalid combination.  Audited as
+Response `200` and `{}`.  The caller must be an **admin of every room listed** (otherwise `403`), and a global admin to use `global`.
+`404` if a room does not exist.  `400` for an invalid combination.  Audited as
 `room.moderator_add`, `room.moderator_remove`, `global.moderator_add`, `global.moderator_remove`.
 
 ### Bans
@@ -403,9 +405,9 @@ for rooms that don't exist), and a global admin to use `global`.  `400` for an i
 `rooms` can be `["*"]` (all rooms the caller moderates); `timeout` (seconds, optional) makes the ban end by itself (a repeated
 call replaces the previous timeout).  The caller must be a **moderator of every room listed** — or a global moderator for `global`, which
 bans the user from the whole server.  Moderators and admins can only be banned by admins of the room, and global moderators not at all.  Response `200` `{}`;
-`400`, `403`.  Audited as `room.ban`, `global.ban`.  List the bans with `GET /room/<room>/bans`.
+`400`, `403`, `404` if a room does not exist.  Audited as `room.ban`, `global.ban`.  List the bans with `GET /room/<room>/bans`.
 
-**`POST /user/<session_id>/unban`** — body `{"rooms": ["dev-chat"]}` (or `["*"]`, or `{"global": true}`); same permissions.  Response `200` `{}`.
+**`POST /user/<session_id>/unban`** — body `{"rooms": ["dev-chat"]}` (or `["*"]`, or `{"global": true}`); same permissions and errors.  Response `200` `{}`.
 
 ### Permissions
 
