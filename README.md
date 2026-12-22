@@ -28,6 +28,12 @@ chmod +x packages.sh
 ./packages.sh
 ```
 
+The server also needs the [bchat-onionreq](https://github.com/TechGoku/bchat-onionreq) package
+(onion request decryption, pure Python, shared with the file server), which is not an apt package.
+`pip install -r requirements.txt` (into a virtualenv, see the comments in that file) installs it
+together with the other Python dependencies: it is pinned to the commit of a release and fetched as
+an archive from `github.com`, so that needs outbound HTTPS access to GitHub as well as to PyPI.
+
 ## Step 3: Edit bsgs.ini 
 
 Edit it to change settings as desired.  At a minimum you must uncomment and set the `base_url`
