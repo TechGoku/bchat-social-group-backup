@@ -7,6 +7,7 @@ from .messages import messages as messages_endpoints
 from .users import users as users_endpoints
 from .dm import dm as dm_endpoints
 from .views import views as views_endpoints
+from .admin import admin as admin_endpoints
 
 app.register_blueprint(dm_endpoints)
 app.register_blueprint(rooms_endpoints)
@@ -16,3 +17,4 @@ app.register_blueprint(general_endpoints)
 app.register_blueprint(onion_request_endpoints)
 app.register_blueprint(legacy_endpoints)
 app.register_blueprint(views_endpoints)
+app.register_blueprint(admin_endpoints)

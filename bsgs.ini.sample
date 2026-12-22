@@ -208,6 +208,24 @@
 ;static_path =
 
 
+[admin]
+
+; Browser origins that may call this server's API cross-origin, for the group administration web
+; app (see docs/admin-api.md).  One origin per line (continuation lines are indented), written
+; exactly as the browser sends it: scheme, host and optional port, with no path and no trailing
+; slash.  No wildcards.  A request whose Origin header matches an entry exactly gets CORS headers
+; (and an OPTIONS preflight from it is answered with 204); the origin is echoed back, never `*`,
+; and cookies/credentials are not allowed (the API authenticates with signed X-BSGS-* headers).
+;
+; The default, empty, adds no CORS headers at all.  Native apps and onion requests never need CORS.
+; A web app served over HTTPS can only call this server over HTTPS too (browsers block mixed
+; content), so put it behind a TLS-terminating proxy such as nginx.
+;
+;cors_origins =
+;    https://admin.example.net
+;    http://localhost:8080
+
+
 [log]
 
 ; The log level controlling which messages should be displayed.  One of: CRITICAL, ERROR, WARNING,

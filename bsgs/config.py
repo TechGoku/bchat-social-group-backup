@@ -51,6 +51,9 @@ UPLOAD_QUOTA_WINDOW = 86400.0  # Seconds over which the per-user upload quota is
 UPLOAD_QUOTA_COUNT = 500  # Max uploads per user per window (0 = unlimited)
 UPLOAD_QUOTA_SIZE = 2_000_000_000  # Max bytes uploaded per user per window (0 = unlimited)
 
+# Group administration API; see docs/admin-api.md.
+ADMIN_CORS_ORIGINS = ()  # Browser origins allowed to call the API cross-origin; empty = none
+
 # Will be true if we're running as a uwsgi app, false otherwise; used where we need to do things
 # only in one case or another (e.g. database initialization only via app mode).
 RUNNING_AS_APP = False
@@ -115,6 +118,15 @@ def load_config():
             return float(v) > 0
         except ValueError:
             return False
+
+    def is_cors_origin_list(v):
+        # Exact origins only (scheme://host[:port]): no wildcards, paths or trailing slashes.
+        return all(
+            re.fullmatch(r'https?://[^\s/*?#@]+', y.strip()) for y in v.splitlines() if y.strip()
+        )
+
+    def cors_origin_list(v):
+        return tuple(y.strip().lower() for y in v.splitlines() if y.strip())
 
     # Map of: section => { param => ('GLOBAL', test lambda, value lambda) }
     # global is the string name of the global variable to set
@@ -183,6 +195,7 @@ def load_config():
             'template_path': ('TEMPLATE_PATH', path_exists, val_or_none),
             'static_path': ('STATIC_PATH', path_exists, val_or_none),
         },
+        'admin': {'cors_origins': ('ADMIN_CORS_ORIGINS', is_cors_origin_list, cors_origin_list)},
         'log': {'level': ('LOG_LEVEL',)},
     }
 
