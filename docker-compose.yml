@@ -1,0 +1,70 @@
+# Docker Compose file for the BChat social group server (an alternative to the systemd setup in
+# README.md).
+#
+#   BSGS_BASE_URL=http://social.example.com docker compose up -d --build
+#   docker compose exec bsgs python -m bsgs --add-room dev --name "Developers"
+#
+# BSGS_BASE_URL (the address users connect to) and BSGS_DB_URL (below) are only used to write
+# /data/bsgs.ini the first time the container starts.  To change settings afterwards, or to start
+# with every setting documented, copy bsgs.ini.sample to bsgs.ini next to this file, edit it, and
+# enable the `./bsgs.ini` volume line below (the file must exist and be readable by everyone).
+# You can put the variables into a file named .env next to this one instead of passing them on the
+# command line.
+#
+# Everything else bsgs stores (the database, key_x25519, uploads/) is in the named volume bsgs-data.
+# Back it up, and keep key_x25519 private: see README.md.
+
+name: bsgs
+
+services:
+  bsgs:
+    build: .
+    restart: unless-stopped
+    init: true
+    environment:
+      BSGS_BASE_URL: ${BSGS_BASE_URL:-}
+      BSGS_DB_URL: ${BSGS_DB_URL:-}
+    ports:
+      # Plain HTTP straight from the container on host port ${BSGS_PORT:-80}.  Behind a reverse
+      # proxy on the same host publish it on loopback only: "127.0.0.1:4242:4242".
+      - "${BSGS_PORT:-80}:4242"
+    volumes:
+      - bsgs-data:/data
+      #- ./bsgs.ini:/data/bsgs.ini:ro
+    # The container needs to write nowhere but /data and /tmp (uwsgi buffers large uploads there).
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # Optional PostgreSQL instead of SQLite.  Start with `docker compose --profile postgres up -d` and
+  # put these into .env (the first time only, see above; use a long random password, and
+  # percent-encode characters other than letters and digits in the URL):
+  #
+  #   POSTGRES_PASSWORD=...
+  #   BSGS_DB_URL=postgresql://bsgs:...@postgres/bsgs
+  #
+  # bsgs retries until the database accepts connections (restart: unless-stopped), and creates its
+  # tables on first start.  The database is not published on the host.
+  postgres:
+    profiles: [postgres]
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bsgs
+      POSTGRES_DB: bsgs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bsgs -d bsgs"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  bsgs-data:
+  postgres-data:

@@ -151,7 +151,7 @@ def test_viewer_pages_have_security_headers(client, room):
 
 
 def test_viewer_static_and_errors_have_security_headers(client, room):
-    for url in ('/static/view_room.js', '/static/view_room.css', '/static/protobuf.min.js'):
+    for url in ('/static/view_room.js', '/static/view_room.css', '/static/favicon.png'):
         r = client.get(url)
         assert r.status_code == 200, url
         check_viewer_headers(r)
@@ -186,7 +186,7 @@ def test_api_responses_have_no_viewer_headers(client, room, user):
 def test_viewer_page_has_no_inline_script_or_style(client, room):
     html = client.get('/r/test-room/').get_data(as_text=True)
     scripts = re.findall(r'<script\b[^>]*>(.*?)</script>', html, re.S)
-    assert scripts  # protobuf + viewer
+    assert scripts  # the viewer
     assert all(s.strip() == '' for s in scripts), "inline script content"
     assert all('src="/static/' in t for t in re.findall(r'<script\b[^>]*>', html))
     assert not re.search(r'<style\b', html)

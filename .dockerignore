@@ -1,0 +1,13 @@
+# Only what the image build needs gets into the build context.  Everything else, in particular
+# local databases, keys, uploads and bsgs.ini files, must never end up in an image.
+*
+!bsgs
+!requirements.txt
+!setup.cfg
+!pyproject.toml
+!MANIFEST.in
+!contrib/uwsgi-bsgs-docker.ini
+!contrib/docker-entrypoint.sh
+
+**/__pycache__
+**/*.py[cod]
