@@ -342,13 +342,30 @@ def test_delete_room(api, gadmin, room, room2, user):
     assert api(seed_user(9)).delete('/room/never-existed').status == 403
 
 
-def test_delete_room_leaves_other_methods_routing_alone(api, gadmin, client):
-    # DELETE /room/<token> has its own URL converter, which must not change what the other methods
-    # of /room/<token> say for a room that does not exist: 404 for GET, and the pre-existing 405
-    # for PUT.
-    assert api(gadmin).get('/room/never-existed').status == 404
-    assert api(gadmin).put('/room/never-existed', {'name': 'x'}).status == 405
+def test_room_token_routing_for_unknown_room(api, gadmin, user):
+    # GET (and the rest of /room/<token>/...) is 404 for a room that does not exist; so are PUT
+    # and DELETE, whatever the user, which have their own URL converter to get that.
+    for u in (None, user, gadmin):
+        assert api(u).get('/room/never-existed').status == 404
+        assert api(u).put('/room/never-existed', {'name': 'x'}).status == 404
+        assert api(u).put('/room/never-existed', body=b'not json').status == 404
+    assert api(gadmin).delete('/room/never-existed').status == 404
+    assert api(gadmin).get('/room/never-existed/bans').status == 404
+    # Other methods of the URL are as they were:
+    assert api(gadmin).post('/room/never-existed', {'name': 'x'}).status == 405
     assert api(gadmin).get('/rooms').status == 200
+
+
+def test_put_room_existing_room_permissions(api, gadmin, radmin, rmod, room, room2):
+    # A room that exists is still checked as before: 401, 403, and the room admin may update
+    # only their room.
+    assert api().put('/room/test-room', {'name': 'x'}).status == 401
+    assert api(rmod).put('/room/test-room', {'name': 'x'}).status == 403
+    assert api(radmin).put('/room/room2', {'name': 'x'}).status == 403
+    assert api(radmin).put('/room/test-room', {'name': 'x'}).status == 200
+    assert api(gadmin).put('/room/ROOM2', {'name': 'y'}).status == 200  # tokens ignore case
+    assert api().get('/room/test-room').json['name'] == 'x'
+    assert api().get('/room/room2').json['name'] == 'y'
 
 
 def test_deleted_room_token_can_be_reused(api, gadmin, room):
@@ -1197,7 +1214,7 @@ def test_cors_simple_request(client, cors, room, radmin):
         ('GET', '/moderators', 401),
         ('GET', '/no/such/path', 404),
         ('GET', '/room/no-such-room', 404),
-        ('PUT', '/room/no-such-room', 405),
+        ('PUT', '/room/no-such-room', 404),
         ('POST', '/rooms', 401),
         ('GET', '/room/test-room/bans', 401),
     ],

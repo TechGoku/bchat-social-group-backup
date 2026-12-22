@@ -1,7 +1,7 @@
 from .. import config, db, http, utils
 from ..model import room as mroom, exc, user as muser
 from ..web import app
-from . import auth
+from . import auth, converters  # noqa: F401
 
 from flask import abort, jsonify, g, Blueprint, request, make_response, Response
 from werkzeug.http import http_date
@@ -179,9 +179,8 @@ BAD_NAME_CHARS = {c: None for c in range(32)}
 BAD_DESCRIPTION_CHARS = {c: None for c in range(32) if not (0x09 <= c <= 0x0A)}
 
 
-@rooms.put("/room/<Room:room>")
-@auth.admin_required
-def update_room(room):
+@rooms.put("/room/<RoomToken:token>")
+def update_room(token):
     """
     Updates room details/settings.
 
@@ -213,9 +212,14 @@ def update_room(room):
 
     - 403 Forbidden — if the invoking user does not have administrator access to the room.
 
+    - 404 Not Found — if the room does not exist.
+
     - 406 Not Acceptable — if the given data is not acceptable.  Currently this response occurs if a
       given `image` is invalid (i.e. does not exist, or is not uploaded to this room).
     """
+
+    room = mroom.Room(token=token)  # (raises NoSuchRoom, i.e. 404, for an unknown token)
+    auth.require_mod(room, admin=True)
 
     req = utils.request_json()
     if not isinstance(req, dict):

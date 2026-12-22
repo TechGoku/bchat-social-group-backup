@@ -168,7 +168,7 @@ document works the same in both; only the status code is `code` instead of the H
   rate limited, `413` request too large.
 - Permission checks come before existence checks, except in the URL: for the endpoints with
   `/room/<room>` in the path, a room that does not exist is `404` before anything else is checked
-  (this applies to everyone, signed or not).  The exception is `PUT /room/<room>` and `DELETE
+  (this applies to everyone, signed or not).  The exception is `PUT` and `DELETE
   /room/<room>/message/<id>` on a room that does not exist, which are `405 Method Not Allowed` (an
   artifact of URL routing that predates the administration API).
 - Moderator and admin permissions of a room also come from the global ones: a global moderator
@@ -242,7 +242,7 @@ administration app needs.  The body is a JSON object with at least one of:
 ```
 
 Response `200` and `{}`.  Errors: `400` if the body is not a JSON object, there is nothing to update or a value has the wrong type, `403` not a
-room admin, `406` the `image` is not a file of this room.  An update with an invalid field changes nothing.  Each changed setting is audited
+room admin, `404` there is no such room (checked first, for everyone), `406` the `image` is not a file of this room.  An update with an invalid field changes nothing.  Each changed setting is audited
 (`room.name`, `room.description`, `room.image`, `room.default_read`, ...).  The change shows up in
 `GET /room/<room>` (and `info_updates` goes up).
 
