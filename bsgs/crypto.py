@@ -12,13 +12,13 @@ import nacl.bindings as sodium
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 
+import bchat_onionreq as onionreq
+
 from .hashing import blake2b
 
 import secrets
 import hmac
 import functools
-
-from . import onionreq
 
 if [int(v) for v in nacl.__version__.split('.')] < [1, 4]:
     raise ImportError("BSGS requires nacl v1.4.0+")

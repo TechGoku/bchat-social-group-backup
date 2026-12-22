@@ -4,7 +4,7 @@ from nacl.utils import random
 import nacl.hash
 from hashlib import blake2b
 
-from bsgs.onionreq import xed25519
+from bchat_onionreq import xed25519
 
 worked, trials = 0, 10000
 

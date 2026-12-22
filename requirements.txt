@@ -19,6 +19,10 @@ psycopg2-binary>=2.9.9,<3
 PyNaCl>=1.5,<2
 cryptography>=43,<53
 pyOpenSSL>=24.2,<27
+# Onion request decryption (AES-GCM and XChaCha20-Poly1305) and XEd25519, in pure Python.  Pinned to
+# the full commit of a release, which is immutable and needs no git: to upgrade, replace the commit
+# (`git rev-parse vX.Y.Z^{commit}` in the bchat-onionreq repo), here and in setup.cfg.
+bchat-onionreq @ https://github.com/TechGoku/bchat-onionreq/archive/2c07261aaaf5d3b44061f4c39e4f226fcf42bc49.tar.gz  # v1.0.0
 
 # Message/media handling
 protobuf>=6.33.5,<8
